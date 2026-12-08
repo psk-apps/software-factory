@@ -46,7 +46,7 @@ type Issue = { number: number; title: string; body: string; url: string; labels:
 type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number; target?: string };
 /** init = Einrichtung einer neuen App (Issue im Steuer-Repo, Arbeit im neuen Repo) */
 type Phase = "check" | "build" | "accept" | "init";
-type Mode = "new" | "answer" | "change-request" | "retry" | "rework";
+type Mode = "new" | "answer" | "change-request" | "retry" | "rework" | "unblocked";
 
 const CONFIG_PATH = process.env.FACTORY_CONFIG ?? "/etc/software-factory/config.json";
 const MARK = "<!-- software-factory:";
@@ -55,6 +55,7 @@ const STATUS: Record<string, { name: string; color: string; description: string 
   new: { name: "Neu", color: "GRAY", description: "Angelegt, die Factory hat es noch nicht geprüft" },
   checking: { name: "In Prüfung", color: "BLUE", description: "Die Factory prüft Spec bzw. Bug-Beschreibung" },
   question: { name: "Rückfrage", color: "YELLOW", description: "Die Factory braucht eine Antwort von dir" },
+  blocked: { name: "Wartet", color: "GRAY", description: "Wartet, bis eine Voraussetzung gemergt ist, und startet dann automatisch" },
   rejected: { name: "Abgelehnt", color: "RED", description: "So nicht baubar, die Spec muss überarbeitet werden" },
   approved: { name: "Freigegeben", color: "PURPLE", description: "Prüfung bestanden, wartet auf einen freien Platz" },
   working: { name: "In Arbeit", color: "ORANGE", description: "Architektur, Umsetzung, Tests" },
@@ -70,6 +71,7 @@ const REPO_LABELS: [string, string, string][] = [
   ["factory:new", "D4C5F9", "Factory: Neu, noch nicht geprüft"],
   ["factory:checking", "BFD4F2", "Factory: prüft Spec bzw. Bug-Beschreibung"],
   ["factory:question", "FBCA04", "Factory: Rückfrage, braucht eine Antwort von dir"],
+  ["factory:blocked", "C5DEF5", "Factory: wartet, bis eine Voraussetzung gemergt ist"],
   ["factory:rejected", "B60205", "Factory: so nicht baubar, Spec überarbeiten"],
   ["factory:approved", "8250DF", "Factory: freigegeben, wartet auf freien Platz"],
   ["factory:working", "F9A03F", "Factory: in Arbeit (Architektur, Umsetzung, Tests)"],
@@ -168,7 +170,7 @@ export function redact(text: string): string {
 // ---------- Dauerhafter Zustand pro Issue (nur für den Runner) ----------
 
 /** limitResume: Der letzte Lauf wurde wegen des Nutzungslimits angehalten und zählt beim Weitermachen nicht als verloren. */
-type IssueState = { lostRetries?: number; target?: string; limitResume?: boolean };
+type IssueState = { lostRetries?: number; target?: string; limitResume?: boolean; unblockedFor?: string };
 const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.json`);
 function getState(cfg: Config, repo: string, n: number): IssueState {
   try { return JSON.parse(readFileSync(stateFile(cfg, repo, n), "utf8")); } catch { return {}; }
@@ -443,6 +445,7 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     answer: "Fortsetzung nach einer Antwort des Menschen (siehe letzte Kommentare)",
     "change-request": `Änderungswunsch zum offenen PR ${prUrl ?? ""} (siehe letzte Kommentare). Arbeite auf demselben Branch weiter, keinen neuen PR öffnen.`,
     retry: "Erneuter Versuch nach einem Fehler (siehe letzte Kommentare für Hinweise)",
+    unblocked: "Die Voraussetzungen, auf die das Issue gewartet hat, sind jetzt auf dem Standard-Branch gemergt. Prüfe erneut (aktueller Stand von main).",
     rework: `Rückgabe aus der Abnahme: Behebe die Befunde aus dem letzten Kommentar „Abnahme nicht bestanden" am offenen PR ${prUrl ?? ""}.`,
   };
   // Kommentare von nicht berechtigten Personen bekommt der Agent nicht zu sehen
@@ -453,7 +456,7 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     return `### ${who} · ${c.createdAt}\n${c.body.replace(/<!-- software-factory:[\w:]+ -->\n?/g, "")}`;
   }).join("\n\n");
   const start = phase === "check"
-    ? `Phase **Prüfung**: Prüfe nur, entwickle nichts. Beginne mit \`factory-report checking "..."\` und ende mit approved (vorher Testszenarien nach /scenarios/scenarios.md), question oder rejected.`
+    ? `Phase **Prüfung**: Prüfe nur, entwickle nichts. Beginne mit \`factory-report checking "..."\` und ende mit approved (vorher Testszenarien nach /scenarios/scenarios.md), question, blocked oder rejected.`
     : phase === "build"
       ? `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Beginne mit \`factory-report architecture "..."\` (bei Änderungswunsch oder Rückgabe aus der Abnahme direkt mit implementing). Ende mit built.`
       : phase === "init"
@@ -579,7 +582,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   try { result = JSON.parse(tail.trim().split("\n").pop() ?? ""); } catch {}
 
   const endStates: Record<Phase, string[]> = {
-    check: ["approved", "question", "rejected", "failed"],
+    check: ["approved", "question", "rejected", "blocked", "failed"],
     build: ["accepting", "question", "failed"],
     accept: ["review", "working", "question", "failed"], // working = Rückgabe an die Entwicklung
     init: ["done", "question", "failed"],
@@ -759,15 +762,25 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     const link = previewLink(cfg, slot);
     log("preview:started", { repo, issue: issueNr, pr: pr.number, url: link });
 
-    const key = `${repo}#${pr.number}`;
-    if (!previewNoticePosted.has(key)) {
-      const comments = JSON.parse(await gh(["pr", "view", String(pr.number), "-R", repo, "--json", "comments"])).comments as Comment[];
-      if (!comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}preview -->`))) {
-        await gh(["pr", "comment", String(pr.number), "-R", repo, "--body-file", "-"],
-          `${MARK}preview -->\n### 🔍 Vorschau zum Durchklicken\n\n${link}\n\nLogin: \`factory\` · Passwort: steht in \`/etc/software-factory/config.json\` auf dem Server.\n\n_Die Vorschau braucht nach jedem neuen Stand 1–2 Minuten zum Starten. Nach Merge oder Schließen des PRs wird sie entfernt._`);
-      }
-      previewNoticePosted.add(key);
-    }
+  }
+
+  // Link im PR und im Issue: posten, wenn noch keiner da ist oder sich der Port geändert hat (auch für schon laufende Vorschauen)
+  const hasLink = (comments: Comment[], link: string) => {
+    const last = [...comments].reverse().find((c) => isFactoryComment(c) && c.body.includes(`${MARK}preview -->`))?.body ?? "";
+    return new RegExp(`${link.replace(/[.:/]/g, "\\$&")}(?!\\d)`).test(last);
+  };
+  for (const p of (await listPreviews()).filter((p) => p.repo === repo && p.running)) {
+    const pr = wanted.get(p.issue);
+    if (!pr) continue;
+    const link = previewLink(cfg, p.slot);
+    const key = `${repo}#${pr.number}@${link}`;
+    if (previewNoticePosted.has(key)) continue;
+    const text = `### 🔍 Vorschau zum Durchklicken\n\n${link}/\n\nLogin: \`factory\` · Passwort: steht in \`/etc/software-factory/config.json\` auf dem Server.\n\n_Die Vorschau braucht nach jedem neuen Stand 1–2 Minuten zum Starten. Nach Merge oder Schließen des PRs wird sie entfernt._`;
+    const prComments = JSON.parse(await gh(["pr", "view", String(pr.number), "-R", repo, "--json", "comments"])).comments as Comment[];
+    if (!hasLink(prComments, link)) await gh(["pr", "comment", String(pr.number), "-R", repo, "--body-file", "-"], `${MARK}preview -->\n${text}`);
+    const issue = issues.find((i) => i.number === p.issue);
+    if (issue && !hasLink(issue.comments, link)) await comment(repo, p.issue, "preview", `${text}\n\nPull Request: ${pr.url}`);
+    previewNoticePosted.add(key);
   }
   if (changed) await writeCaddy(cfg, await listPreviews());
 }
@@ -948,6 +961,37 @@ async function tickHub(cfg: Config, containers: Container[], slots: { free: numb
   }
 }
 
+// ---------- Abhängigkeiten zwischen Issues ----------
+// Die Prüfung meldet `blocked --needs PROJ-1,#12`, wenn eine Voraussetzung noch nicht auf main ist.
+// Der Runner prüft wartende Issues nach jedem Merge (und sonst alle 5 Minuten) und startet sie automatisch.
+
+const NEEDS_MARK = /<!-- software-factory-needs: ([^>]*) -->/;
+/** Worauf ein wartendes Issue wartet: aus dem letzten Warte-Kommentar der Factory. */
+export function needsOf(issue: Issue): string[] {
+  for (let i = issue.comments.length - 1; i >= 0; i--) {
+    const c = issue.comments[i];
+    if (!isFactoryComment(c)) continue;
+    const m = c.body.match(NEEDS_MARK);
+    if (m) return m[1].split(",").map((d) => d.trim().toUpperCase()).filter((d) => /^(PROJ-\d+|#\d+)$/.test(d));
+  }
+  return [];
+}
+
+/** Ist die Voraussetzung gemergt? `#12` = Factory-PR zu Issue 12, `PROJ-3` = Factory-PR eines Issues mit Titel „PROJ-3: …“. */
+async function dependencyMerged(repo: string, dep: string): Promise<boolean> {
+  let numbers: number[];
+  if (dep.startsWith("#")) numbers = [Number(dep.slice(1))];
+  else {
+    const found = JSON.parse(await gh(["issue", "list", "-R", repo, "--state", "all", "--search", `${dep} in:title`,
+      "--json", "number,title", "--limit", "20"])) as { number: number; title: string }[];
+    numbers = found.filter((i) => new RegExp(`^\\s*${dep}\\b`, "i").test(i.title)).map((i) => i.number);
+  }
+  for (const n of numbers) if (await findPr(repo, n, "merged")) return true;
+  return false;
+}
+
+const depChecked = new Map<string, number>();
+
 async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number }) {
   const issues: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", cfg.label, "--state", "open",
     "--json", "number,title,body,url,labels,comments", "--limit", "100"]));
@@ -971,14 +1015,37 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
   // Review abgeschlossen: PR gemergt → Fertig
   const closed: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", "factory:review", "--state", "closed",
     "--json", "number,title,body,url,labels,comments", "--limit", "20"]));
+  let mergedNow = false;
   for (const issue of [...closed, ...issues.filter((i) => stageOf(i) === "review")]) {
     if (await findPr(repo, issue.number, "merged")) {
+      mergedNow = true;
       await setStage(repo, issue, "done");
       await syncBoard(cfg, issue.url, "done");
       rmSync(jobDir(cfg, repo, issue.number), { recursive: true, force: true });
       rmSync(scenarioDir(cfg, repo, issue.number), { recursive: true, force: true });
       rmSync(stateFile(cfg, repo, issue.number), { force: true });
       log("job:done", { repo, issue: issue.number });
+    }
+  }
+
+  // Wartende Issues: nach einem Merge sofort, sonst alle 5 Minuten nachsehen, ob die Voraussetzungen gemergt sind
+  const checkDeps = mergedNow || Date.now() - (depChecked.get(repo) ?? 0) > 5 * 60_000;
+  const unblocked = new Set<number>();
+  if (checkDeps) {
+    depChecked.set(repo, Date.now());
+    for (const issue of issues.filter((i) => stageOf(i) === "blocked")) {
+      const needs = needsOf(issue);
+      if (!needs.length) continue;
+      // Wartet es nach einem automatischen Start erneut auf dasselbe, nicht noch einmal automatisch starten (keine Schleife)
+      const st = getState(cfg, repo, issue.number);
+      if (st.unblockedFor === needs.join(",")) continue;
+      const open: string[] = [];
+      for (const dep of needs) if (!(await dependencyMerged(repo, dep))) open.push(dep);
+      if (!open.length) {
+        unblocked.add(issue.number);
+        setState(cfg, repo, issue.number, { ...st, unblockedFor: needs.join(",") });
+        log("deps:ready", { repo, issue: issue.number, needs });
+      }
     }
   }
 
@@ -1015,6 +1082,8 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     else if (current === "accepting") { phase = "accept"; prUrl = (await findPr(repo, issue.number, "open"))?.url; }
     else if (answered && current === "question") { phase = (marker?.phase as Phase) ?? "check"; mode = "answer"; }
     else if (answered && current === "rejected") { phase = "check"; mode = "answer"; }
+    else if (current === "blocked" && answered) { phase = "check"; mode = "answer"; }         // Mensch meldet sich: neu prüfen
+    else if (current === "blocked" && unblocked.has(issue.number)) { phase = "check"; mode = "unblocked"; }
     else if (answered && current === "failed") { phase = (marker?.phase as Phase) ?? "build"; mode = "retry"; }
     else if (answered && current === "review") {
       prUrl = (await findPr(repo, issue.number, "open"))?.url;

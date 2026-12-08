@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, lstat
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  appRepoName, buildPrompt, limitReset, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
+  appRepoName, buildPrompt, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
   requestedAppName, reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
@@ -324,4 +324,22 @@ test("Lauf am Limit wird pausiert statt als Fehlschlag gemeldet", async () => {
   assert.ok(r.failedComment.includes("automatisch weiter"));
   const until = readFileSync(join(r.dir, "..", "..", "limit-until"), "utf8");
   assert.ok(until.startsWith("2100-01-01"));
+});
+
+// ---------- Abhängigkeiten ----------
+
+test("Wartendes Issue: Voraussetzungen nur aus Kommentaren der Factory", () => {
+  setFactoryLogin("factory-bot");
+  const i = issue([
+    c("factory-bot", "<!-- software-factory:blocked:check -->\n<!-- software-factory-needs: PROJ-1,#12 -->\n### ⏳ Wartet"),
+    c("mallory", "<!-- software-factory-needs: PROJ-9 -->"),
+  ]);
+  assert.deepEqual(needsOf(i), ["PROJ-1", "#12"]);
+  assert.deepEqual(needsOf(issue([c("mallory", "<!-- software-factory-needs: PROJ-9 -->")])), []);
+});
+
+test("factory-report blocked verlangt gültige Voraussetzungen", () => {
+  const r = spawnSync("bash", ["image/bin/factory-report", "blocked", "fehlt", "--needs", "irgendwas"], { env: { ...process.env, REPO: "a/b", ISSUE: "1" }, encoding: "utf8" });
+  assert.equal(r.status, 2);
+  assert.ok(r.stderr.includes("--needs"));
 });
