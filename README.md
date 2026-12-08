@@ -10,7 +10,7 @@ Eine Software Factory mit Claude Code, die rund um die Uhr auf deinem eigenen Se
 
 **Du entscheidest, was gebaut wird. Die Factory baut es.**
 
-1. Du schreibst lokal mit Claude Code die Spec (`/write-spec`), prüfst sie und pushst sie.
+1. Du schreibst die Spec: entweder **direkt im Issue** (Feature-Idee als Issue mit Label `factory`, die Factory stellt Rückfragen im Issue, schickt einen Entwurf, nach deinem `passt` legt sie die Spec an und baut) oder lokal mit Claude Code (`/write-spec`).
 2. Du übergibst sie mit `/to-factory` an die Factory. Das legt ein GitHub Issue mit Label `factory` an, das auf die Spec zeigt.
 3. Ein Agent auf deinem Server prüft die Spec und schreibt Testszenarien. Ein zweiter Agent entwickelt: Architektur, Umsetzung, Tests, Pull Request mit Belegen (Checks, Screenshots, getroffene Annahmen). Ein dritter, unabhängiger Agent nimmt das Ergebnis mit den Testszenarien ab, die der Entwickler nie gesehen hat. Ist etwas unklar, fragt die Factory im Issue nach und macht weiter, sobald du antwortest.
 4. Du prüfst den Pull Request und mergst, entweder selbst oder mit einem Kommentar `/merge` (bzw. „passt“) im Issue. **Gemergt wird nur auf deine Freigabe.** Bekommt ein offener PR Konflikte mit `main` (z. B. weil inzwischen eine neue Spec gepusht wurde), löst die Factory sie selbst und lässt das Ergebnis erneut abnehmen.
@@ -52,6 +52,10 @@ Eigener Docker-Container pro Issue
 - **Stack-Packs** (`workflows/starter-kit/stacks/`): Regeln für einen bestimmten Stack (z. B. `nextjs`, `supabase`). Welche gelten, steht in `docs/stack.md` des Projekts. Die Factory ist stack-unabhängig.
 - **Lokale Skills** (`local-skills/`): `init` (Projekt aufsetzen inkl. Stack), `write-spec` (Spec im Interview erarbeiten), `to-factory` (an die Factory übergeben). Einmal pro Rechner installieren: `./scripts/install-local-skills.sh`.
 - **Projekt-Vorlage**: [factory-template](https://github.com/AlexPEClub/factory-template), stack-unabhängig. Neues Projekt: `./scripts/new-project.sh mein-projekt`.
+
+## Sofort reagieren (Webhook)
+
+Optional meldet GitHub neue Issues und Kommentare sofort an die Factory statt erst bei der nächsten Abfrage. Sie bestätigt mit 👀 und startet den Agenten. Ohne Portfreigabe über Tailscale Funnel: **[docs/webhook.md](docs/webhook.md)**
 
 ## Neue Apps vom Handy (Organisations-Modus)
 
