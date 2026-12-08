@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Startet einen Factory-Job: Repo holen, Branch auschecken, Claude Code mit Playbook laufen lassen.
 # Erwartet: REPO, ISSUE, BRANCH, MODEL, WORKFLOW, GH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN (oder ANTHROPIC_API_KEY)
+# Optional: TARGET_REPO (Einrichtung einer neuen App: geklont wird TARGET_REPO, gemeldet wird an REPO#ISSUE)
 # und /work/prompt.md (vom Runner geschrieben).
 set -euo pipefail
 
@@ -24,14 +25,16 @@ git config --global user.name "$GH_LOGIN (Software Factory)"
 git config --global user.email "${GH_ID}+${GH_LOGIN}@users.noreply.github.com"
 git config --global init.defaultBranch main
 
+# Einrichtung einer neuen App: Issue im Steuer-Repo ($REPO), gearbeitet wird im neuen Repo ($TARGET_REPO)
+CLONE_REPO="${TARGET_REPO:-$REPO}"
 cd /work
 if [ ! -d repo/.git ]; then
-  log "Klone $REPO"
-  gh repo clone "$REPO" repo -- --quiet
+  log "Klone $CLONE_REPO"
+  gh repo clone "$CLONE_REPO" repo -- --quiet
 fi
 cd repo
 git fetch --quiet origin
-DEFAULT_BRANCH=$(gh repo view "$REPO" --json defaultBranchRef --jq .defaultBranchRef.name)
+DEFAULT_BRANCH=$(gh repo view "$CLONE_REPO" --json defaultBranchRef --jq .defaultBranchRef.name)
 if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
   git checkout --quiet -B "$BRANCH" "origin/$BRANCH"
   # Die Abnahme startet immer mit genau dem gepushten Stand, ohne Reste früherer Läufe
@@ -41,7 +44,7 @@ else
 fi
 
 # Abhängigkeiten installieren (zum Entwickeln und für die Abnahme nötig)
-if [ "$PHASE" != "check" ] && [ -f .factory/setup.json ]; then
+if [ "$PHASE" != "check" ] && [ "$PHASE" != "init" ] && [ -f .factory/setup.json ]; then
   INSTALL=$(jq -r '.install // empty' .factory/setup.json)
   if [ -n "$INSTALL" ]; then
     log "Setup: $INSTALL"
@@ -50,7 +53,7 @@ if [ "$PHASE" != "check" ] && [ -f .factory/setup.json ]; then
 fi
 
 export FACTORY_DEFAULT_BRANCH="$DEFAULT_BRANCH"
-log "Starte Claude Code ($MODEL, Phase: $PHASE, Workflow: $WORKFLOW) für $REPO#$ISSUE auf $BRANCH"
+log "Starte Claude Code ($MODEL, Phase: $PHASE, Workflow: $WORKFLOW) für $REPO#$ISSUE auf $BRANCH${TARGET_REPO:+ in $TARGET_REPO}"
 set +e
 claude -p "$(cat /work/prompt.md)" \
   --append-system-prompt-file /factory/playbook.md \

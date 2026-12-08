@@ -1,0 +1,63 @@
+---
+name: setup
+description: Set up a freshly created Software Factory project without a human in the loop (phase "Einrichtung"). Reads the request from the hub issue, writes PRD, stack decision, design system and feature map, scaffolds the stack, fills .factory/setup.json, verifies and pushes to main.
+user-invocable: false
+---
+
+# Projekt einrichten (unbeaufsichtigt)
+
+Du richtest ein **neues, leeres Projekt aus dem Factory-Template** ein. Es ist das Gegenstück zum lokalen `/init`, nur ohne Interview: Der Mensch hat seinen Wunsch als Issue im Steuer-Repo geschrieben (oft vom Handy, also kurz). Rückfragen gehen über `factory-report question`, nie über den Chat.
+
+Das Repo liegt unter `/work/repo` auf `main`. Darin: `docs/`, `features/`, `.factory/`, `CLAUDE.md`, `README.md` aus dem Template.
+
+## 1. Auftrag verstehen
+1. `factory-report setup "Lese den Auftrag und richte das Projekt ein"`
+2. Lies Titel, Text und alle Kommentare des Issues in deinem Auftrag. Antworten des Menschen auf frühere Rückfragen gelten verbindlich.
+3. Ist `docs/PRD.md` schon ausgefüllt (kein Template-Platzhalter mehr) und liegt ein Grundgerüst auf `main`? Dann war ein früherer Lauf fast fertig: Nur prüfen, Lücken schließen, weiter bei Schritt 4.
+
+## 2. Entscheiden oder fragen
+Triff sinnvolle Standard-Entscheidungen selbst und schreib sie als Annahmen auf. Frag nur, wenn eine falsche Annahme das Projekt grundlegend in die falsche Richtung schickt.
+
+- **Stack:** Was der Mensch vorgibt, gilt. Sonst:
+  - Web-App mit Konten oder geteilten Daten → Next.js + TypeScript + Tailwind, Supabase (Datenbank + Login), Vitest + Playwright. Stack-Packs `nextjs`, `supabase`.
+  - Web-App ohne Konten, Daten nur im Browser → Next.js + TypeScript + Tailwind, localStorage, Vitest + Playwright. Stack-Pack `nextjs`.
+  - API oder Datenverarbeitung ohne Oberfläche → Python mit `uv`, FastAPI falls HTTP, pytest.
+  - Andere Laufzeit (PHP, Ruby, Go, Java …) nur, wenn der Mensch sie verlangt.
+- **Design:** Ohne Vorgabe ein schlichtes, gut lesbares System vorschlagen (eine Akzentfarbe, Systemschrift, mobil zuerst).
+- **Rückfrage nötig**, wenn z. B. unklar ist, ob Nutzer-Konten gebraucht werden, ob Daten geteilt werden, oder wenn der Auftrag nur aus einem Wort besteht. Dann:
+  `factory-report question "<was du verstanden hast, 2–3 Sätze>" --question "<eine Entscheidung mit 2–3 Optionen und deiner Empfehlung>"` und beenden.
+  Maximal eine Frage pro Lauf. Erst fragen, dann bauen: kein halbes Grundgerüst pushen.
+
+## 3. Dokumente schreiben
+Sprache: wie der Auftrag (Standard Deutsch). Halte dich an die Vorlagen im Repo.
+1. `docs/briefing.md`: der Auftrag aus dem Issue, wörtlich, plus Antworten aus den Kommentaren.
+2. `docs/PRD.md`: Vision, Zielgruppe, Kernfunktionen (2–3 Sätze), Erfolgskriterien, Rahmenbedingungen (mit `Datenschutz:` und `Hosting:`), Nicht-Ziele.
+3. `docs/stack.md`: jede Zeile der Vorlage. Unter **Stack-Packs** nur Namen, die unter `/factory/workflows/starter-kit/stacks/` existieren, sonst „keine" und die Konventionen direkt darunter. Umgebungsvariablen auflisten, die die App erwartet.
+4. `docs/design-system.md`
+5. `features/INDEX.md`: Feature-Karte (je Feature eine test- und auslieferbare Einheit, Status `Roadmap`), **Bau-Reihenfolge**, „Nächste freie ID". Projekt-Einrichtung ist kein Feature, Login schon.
+
+## 4. Grundgerüst
+1. Stack mit dem offiziellen Generator ins Repo-Verzeichnis legen, ohne `docs/`, `features/`, `.factory/`, `CLAUDE.md`, `README.md` zu überschreiben. Generatoren, die ein leeres Verzeichnis verlangen: in einen temporären Ordner erzeugen und die Dateien hineinkopieren. Beispiel Next.js:
+   `npx create-next-app@latest /tmp/app --ts --tailwind --eslint --app --src-dir --use-npm --yes` und dann `rsync -a --exclude .git /tmp/app/ /work/repo/` (README.md danach aus dem Template wiederherstellen).
+2. Test-Framework aus der Stack-Entscheidung mit **einem grünen Beispieltest**.
+3. `.factory/setup.json` füllen (`_hinweis` entfernen). Alle Befehle müssen auf einem frischen Linux nach `install` laufen, `dev` und `preview` auf `$PORT` und `0.0.0.0`:
+   ```json
+   {
+     "install": "npm ci",
+     "dev": "npm run dev -- -p $PORT -H 0.0.0.0",
+     "preview": "npm run build && npm run start -- -p $PORT -H 0.0.0.0",
+     "checks": { "lint": "npm run lint", "typecheck": "npx tsc --noEmit", "test": "npm test", "build": "npm run build" }
+   }
+   ```
+4. Laufzeit, die das Job-Image nicht hat (es hat Node und Python mit `uv`): `.factory/Dockerfile` auf Basis von `software-factory-job:latest` anlegen. Die Checks laufen dann erst beim ersten Bau; das ist in Ordnung.
+5. `package-lock.json` (bzw. die Lock-Datei des Stacks) committen, `node_modules` nie.
+6. Keine Zugangsdaten anlegen und keine Konten bei Drittanbietern erstellen. Was der Mensch selbst einrichten muss (z. B. Supabase-Projekt, Keys), kommt als Checkliste in die Abschlussmeldung und in `docs/stack.md`.
+
+## 5. Prüfen und pushen
+1. Alles committen: `chore: Projekt eingerichtet (PRD, Stack, Design-System, Feature-Karte, Grundgerüst)`
+2. `factory-verify` (ohne `.factory/Dockerfile` Pflicht). Rot → beheben, neu committen, erneut prüfen (maximal drei Runden, dann `failed`).
+3. `git push origin main`. In dieser Phase ist der direkte Push auf `main` erlaubt: Das Repo ist neu und hat noch keinen Inhalt außer dem Template.
+4. Nach dem Push nichts mehr committen. Sonst passt das Prüfergebnis nicht mehr zum Stand auf `main`.
+
+## 6. Abschluss
+`factory-report ready "<3–6 Sätze: Stack, Datenhaltung, erste 3 Features laut Bau-Reihenfolge, getroffene Annahmen, ggf. Checkliste für den Menschen>"` und beenden.

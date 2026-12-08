@@ -8,6 +8,9 @@
 # Phase "Bau":      factory-report architecture | implementing | verifying  "<was du tust>"
 #                   factory-report built     "<Zusammenfassung>" --pr <url> [--body-file <datei>]   (PR offen, Abnahme folgt)
 #                   factory-report question  "..." --question "..."
+# Phase "Einrichtung" (neue App): factory-report setup "<was du tust>"
+#                   factory-report ready "<Zusammenfassung: Stack, erste Features>"
+#                   factory-report question "..." --question "..."
 # Phase "Abnahme":  factory-report accepted  "<Zusammenfassung>" --pr <url> --body-file <abnahmebericht>
 #                   factory-report rework    "<Zusammenfassung der Befunde>" --body-file <befunde>
 #                   factory-report unresolved "<Zusammenfassung>" --pr <url> --body-file <bericht>   (nur letzte Runde: nicht bestanden, Mensch entscheidet)
@@ -33,8 +36,9 @@ case "$STAGE" in
   accepted|review) STATUS="review" ;;
   unresolved) STATUS="review"; UNRESOLVED=true ;;
   rework) STATUS="working" ;;
-  architecture|implementing|verifying) STATUS="working"; STEP="$STAGE" ;;
-  *) echo "Unbekannter Stand '$STAGE'. Erlaubt: checking approved question rejected architecture implementing verifying built accepted rework unresolved failed" >&2; exit 2 ;;
+  architecture|implementing|verifying|setup) STATUS="working"; STEP="$STAGE" ;;
+  ready) STATUS="done" ;;
+  *) echo "Unbekannter Stand '$STAGE'. Erlaubt: checking approved question rejected architecture implementing verifying built accepted rework unresolved failed setup ready" >&2; exit 2 ;;
 esac
 # In der Abnahme sind Zwischenschritte kein Statuswechsel: der Status bleibt "Abnahme"
 if [ "${PHASE:-build}" = "accept" ] && { [ "$STATUS" = "checking" ] || { [ "$STATUS" = "working" ] && [ "$STAGE" != "rework" ]; }; }; then
@@ -87,6 +91,11 @@ case "$STAGE" in
     { echo "<!-- software-factory:acceptance -->"; echo "### ⚠️ Unabhängige Abnahme: nicht bestanden"; echo; echo "$REPORT"; } | gh pr comment "$PR_NR" -R "$REPO" --body-file - >/dev/null || true ;;
   rework)
     { echo "$MARK"; echo "### 🔁 Abnahme nicht bestanden, zurück in die Entwicklung"; echo; echo "$SUMMARY"; echo; cat "$BODY_FILE"; } | comment ;;
+  ready)
+    { echo "$MARK"; echo "### 🚀 Projekt steht: https://github.com/${TARGET_REPO:-$REPO}"; echo; echo "$SUMMARY"; echo;
+      echo "**Nächste Schritte** (auch vom Handy, z. B. in Claude Code im neuen Repo):"
+      echo "1. \`/write-spec PROJ-1\` für das erste Feature"
+      echo "2. \`/to-factory PROJ-1\`: Die Factory baut es und öffnet einen Pull Request"; } | comment ;;
   failed)
     { echo "$MARK"; echo "### ⚠️ Die Factory kommt nicht weiter"; echo; echo "$SUMMARY"; echo;
       echo "_Schreib einen Kommentar mit einem Hinweis, dann versucht sie es erneut._"; } | comment ;;

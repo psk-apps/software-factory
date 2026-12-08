@@ -8,8 +8,8 @@ import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, lstat
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  buildPrompt, caddyConfig, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
-  reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
+  appRepoName, buildPrompt, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
+  requestedAppName, reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "sf-test-"));
@@ -160,22 +160,27 @@ let headSha = "abc1234";
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "diff") out = "src/app/page.tsx\n";
     return {
       stdout: new Blob([out]).stream(), stderr: new Blob([""]).stream(), kill() {},
-      exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return 0; })(),
+      exited: (async () => {
+        if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text();
+        // Kein eigenes Job-Image im simulierten Repo
+        return cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("contents/.factory/Dockerfile") ? 1 : 0;
+      })(),
     };
   },
 };
 
-async function finishRun(phase: "check" | "build" | "accept", files: Record<string, string>, exitCode = 0, reason?: string) {
+async function finishRun(phase: "check" | "build" | "accept" | "init", files: Record<string, string>, exitCode = 0, reason?: string) {
   const config = cfg();
   const dir = join(config.dataDir, "jobs", "a__b__7");
   mkdirSync(dir, { recursive: true });
   for (const [f, content] of Object.entries(files)) writeFileSync(join(dir, f), content);
   calls.length = 0;
   await finish(config, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase, mode: "new", running: false,
-    startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode }, reason);
+    startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode, ...(phase === "init" ? { target: "org/neu" } : {}) }, reason);
   const metric = JSON.parse(readFileSync(join(config.dataDir, "metrics.jsonl"), "utf8").trim());
   const failedComment = calls.find((x) => x.cmd[1] === "issue" && x.cmd[2] === "comment")?.stdin ?? "";
-  return { metric, failedComment, dir };
+  const closed = calls.some((x) => x.cmd[1] === "issue" && x.cmd[2] === "close");
+  return { metric, failedComment, dir, closed };
 }
 const result = (extra = {}) => JSON.stringify({ type: "result", result: "fertig", num_turns: 3, ...extra }) + "\n";
 
@@ -227,4 +232,56 @@ test("Fehlerkommentar enthält keine Server-Dateien und keine Tokens", async () 
     startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode: 1 });
   const posted = calls.map((x) => x.stdin).join("\n");
   assert.ok(!posted.includes("GEHEIM"));
+});
+
+// ---------- Organisations-Modus und neue Apps ----------
+
+test("Repo-Name aus dem Titel eines Neue-App-Issues", () => {
+  assert.equal(appRepoName("Neue App: Einkaufsliste für Familie"), "einkaufsliste-fuer-familie");
+  assert.equal(appRepoName("new app - Größen-Rechner!"), "groessen-rechner");
+  assert.equal(appRepoName("Neue App: Café Übersicht"), "cafe-uebersicht");
+  assert.equal(appRepoName("Neue App: ?"), null);
+  assert.equal(appRepoName("egal", "Text\nRepo: mein-tool\nmehr"), "mein-tool");
+  assert.ok((appRepoName("Neue App: " + "x".repeat(80)) ?? "").length <= 50);
+});
+
+test("Neuer Repo-Name nur aus Antworten berechtigter Personen", () => {
+  setFactoryLogin("factory-bot");
+  const config = cfg({ allowedUsers: ["alex"] });
+  const i = { ...issue([c("mallory", "Repo: boese"), c("alex", "Dann so:\nRepo: einkauf-2")]), title: "Neue App: Einkauf" };
+  assert.equal(requestedAppName(config, i), "einkauf-2");
+  const nurFremd = { ...issue([c("mallory", "Repo: boese")]), title: "Neue App: Einkauf" };
+  assert.equal(requestedAppName(config, nurFremd), "einkauf");
+});
+
+test("Angebundene Repos: feste Liste plus Organisation, ohne Steuer-Repo und Platzhalter", () => {
+  const config = cfg({ repos: ["DEIN-GITHUB-NAME/dein-repo", "o/a"], hub: { repo: "o/hub", template: "o/tpl" } });
+  assert.deepEqual(effectiveRepos(config, ["o/a", "o/b", "o/hub"]), ["o/a", "o/b"]);
+});
+
+test("Prompt der Einrichtung nennt neues Repo und Steuer-Issue", () => {
+  const p = buildPrompt(cfg(), "o/hub", { ...issue([]), title: "Neue App: X" }, "init", "new", undefined, undefined, "o/x");
+  assert.ok(p.includes("Neues Repo: o/x"));
+  assert.ok(p.includes("Phase: Einrichtung"));
+  assert.ok(!p.includes("factory/7"));
+});
+
+test("Einrichtung ohne grüne Checks gilt nicht als fertig", async () => {
+  const r = await finishRun("init", { "status.json": '{"status":"done"}', "claude.jsonl": result() });
+  assert.equal(r.metric.status, "failed");
+  assert.ok(r.failedComment.includes("factory-verify"));
+  assert.equal(r.closed, false);
+});
+
+test("Einrichtung mit grünen Checks auf main schließt das Steuer-Issue", async () => {
+  const verify = JSON.stringify({ sha: headSha, ok: true, results: [{ name: "test", exit: 0 }] });
+  const r = await finishRun("init", { "status.json": '{"status":"done"}', "verify.json": verify, "claude.jsonl": result() });
+  assert.equal(r.metric.status, "done");
+  assert.equal(r.closed, true);
+});
+
+test("Rückfrage in der Einrichtung lässt das Issue offen", async () => {
+  const r = await finishRun("init", { "status.json": '{"status":"question"}', "claude.jsonl": result() });
+  assert.equal(r.metric.status, "question");
+  assert.equal(r.closed, false);
 });

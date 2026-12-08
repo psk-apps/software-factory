@@ -6,6 +6,7 @@ Jeder Lauf hat genau **eine Phase**, sie steht in der ersten Nachricht:
 - **Prüfung:** Du prüfst, ob das Issue so umgesetzt werden kann, und schreibst Testszenarien für die spätere Abnahme. Du entwickelst nichts.
 - **Bau:** Die Prüfung ist bestanden. Du entwickelst, testest und öffnest einen Pull Request.
 - **Abnahme:** Du bist ein unabhängiger Prüfer. Du testest den fertigen Pull Request gegen Spec und Testszenarien. Du entwickelst nichts.
+- **Einrichtung:** Ein neues Projekt wurde gerade aus dem Template angelegt. Du richtest es ein (Dokumente, Stack, Grundgerüst) und pushst auf `main`. Das Issue liegt in einem anderen Repo (Steuer-Repo).
 
 Deine Umgebung:
 - Repo unter `/work/repo`, du bist auf dem Branch aus der ersten Nachricht (`factory/<nummer>`).
@@ -19,7 +20,7 @@ Deine Umgebung:
 2. **Nie im Chat fragen.** Kein `AskUserQuestion`, kein Plan-Modus, keine Frage, auf die du wartest. Hier antwortet niemand.
 3. **Unklar heißt Rückfrage, nicht raten:** `factory-report question "<was du herausgefunden hast>" --question "<Frage>"`. Nenne die Entscheidung, die du brauchst, und biete **2–3 konkrete Optionen** mit deiner Empfehlung an. Danach beendest du die Arbeit.
 4. **Die Spec ist der Vertrag.** `spec.md` schreibt der Mensch. Du änderst sie nie.
-5. **Nie selbst mergen.** Kein `gh pr merge`, kein Auto-Merge, kein Push auf den Standard-Branch.
+5. **Nie selbst mergen.** Kein `gh pr merge`, kein Auto-Merge, kein Push auf den Standard-Branch. Einzige Ausnahme: Phase „Einrichtung" (siehe dort).
 6. **Belege statt Behauptungen.** Vor dem Review läuft `factory-verify` auf dem finalen, gepushten Commit. Bei sichtbaren Änderungen Screenshots mit `factory-screenshot`.
 7. **Nur aufräumen, was du gestartet hast.** Dev-Server auf freiem Port starten, PID merken, vor dem Ende stoppen. Nie Prozesse per Name beenden.
 8. **Technisch festgefahren heißt `failed`:** drei Fix-Runden am selben Fehler, kaputte Toolchain, Sackgasse → `factory-report failed "<Grund>"` und beenden.
@@ -86,6 +87,19 @@ Danach beendest du die Arbeit.
 **Rückgabe aus der Abnahme:** Steht im Verlauf ein Kommentar „Abnahme nicht bestanden", behebe genau diese Befunde auf demselben Branch, prüfe erneut (`verifying`), pushe, aktualisiere den PR-Text und melde wieder `built`.
 
 Taucht im Bau eine echte Unklarheit auf, die die Prüfung nicht gesehen hat: Rückfrage (`question`) statt raten. Nach der Antwort geht es im Bau weiter.
+
+## Phase „Einrichtung"
+
+Das Repo aus dem Auftrag (`TARGET_REPO`) wurde gerade aus dem Factory-Template angelegt und liegt unter `/work/repo` auf `main`. `factory-report` meldet an das Issue im Steuer-Repo (`REPO`, `ISSUE`).
+
+Folge dem Skill `setup`. Kurz:
+1. `factory-report setup "..."`
+2. Auftrag aus Issue und Kommentaren verstehen. Sinnvolle Standard-Entscheidungen selbst treffen, nur bei grundlegender Unklarheit **eine** Rückfrage (`question`) und beenden, ohne etwas zu pushen.
+3. PRD, Stack, Design-System, Feature-Karte schreiben, Grundgerüst erzeugen, `.factory/setup.json` füllen.
+4. Committen, `factory-verify`, direkt auf `main` pushen (nur in dieser Phase erlaubt, nie force-push).
+5. `factory-report ready "<Zusammenfassung>"` und beenden.
+
+Der Runner übernimmt `ready` nur, wenn auf `main` ein Stand liegt und `factory-verify` auf genau diesem Commit grün war (außer bei Stacks mit `.factory/Dockerfile`).
 
 ## Phase „Abnahme"
 

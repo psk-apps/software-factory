@@ -51,6 +51,10 @@ Eigener Docker-Container pro Issue
 - **Lokale Skills** (`local-skills/`): `init` (Projekt aufsetzen inkl. Stack), `write-spec` (Spec im Interview erarbeiten), `to-factory` (an die Factory übergeben). Einmal pro Rechner installieren: `./scripts/install-local-skills.sh`.
 - **Projekt-Vorlage**: [factory-template](https://github.com/AlexPEClub/factory-template), stack-unabhängig. Neues Projekt: `./scripts/new-project.sh mein-projekt`.
 
+## Neue Apps vom Handy (Organisations-Modus)
+
+Optional: Mit einer GitHub-Organisation legt die Factory neue Apps selbst an. Issue „Neue App: …" mit Label `new-app` im Steuer-Repo → Repo aus dem Template, Einrichtung (Stack, Grundgerüst, `setup.json`) durch einen Agenten, danach `/write-spec` und `/to-factory` direkt im neuen Repo. Repos mit dem Topic `factory-app` werden automatisch angebunden. Anleitung: **[docs/org-modus.md](docs/org-modus.md)**
+
 ## Voraussetzungen
 
 - Ein Linux-Server mit Ubuntu 24.04, mindestens 2 vCPU und 8 GB RAM
