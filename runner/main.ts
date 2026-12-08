@@ -1043,6 +1043,35 @@ async function dependencyMerged(repo: string, dep: string): Promise<boolean> {
   return false;
 }
 
+/** Pfad der Spec aus dem Issue: letzte Zeile `Spec: <pfad>` im Text oder in Kommentaren berechtigter Personen. */
+export function specPathOf(cfg: Config, issue: Issue): string | null {
+  const texts = [issue.body ?? "", ...issue.comments.filter((c) => !isFactoryComment(c) && isTrusted(cfg, loginOf(c))).map((c) => c.body)];
+  let path: string | null = null;
+  for (const t of texts) for (const m of t.matchAll(/^\s*Spec:\s*(\S+\.md)\s*$/gm)) path = m[1];
+  return path;
+}
+
+/** Feature-IDs aus dem Abschnitt „Abhängigkeiten“ einer Spec (ohne die eigene ID). Andere Abschnitte zählen nicht,
+ *  damit z. B. „Außerhalb des Umfangs: Speichern (PROJ-2)“ nicht als Abhängigkeit gilt. */
+export function specDependencies(spec: string, ownId?: string): string[] {
+  const section = spec.match(/^##\s*Abhängigkeiten\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/m)?.[1] ?? "";
+  const ids = [...section.matchAll(/\bPROJ-\d+\b/gi)].map((m) => m[0].toUpperCase());
+  return [...new Set(ids)].filter((id) => id !== ownId?.toUpperCase());
+}
+
+/** Voraussetzungen laut Spec, die noch nicht gemergt sind. */
+async function openDependencies(cfg: Config, repo: string, issue: Issue): Promise<string[]> {
+  const path = specPathOf(cfg, issue);
+  if (!path) return [];
+  let spec = "";
+  try { spec = Buffer.from((await gh(["api", `repos/${repo}/contents/${path}`, "--jq", ".content"])).replace(/\s/g, ""), "base64").toString("utf8"); }
+  catch { return []; }
+  const own = issue.title.match(/^\s*(PROJ-\d+)\b/i)?.[1];
+  const open: string[] = [];
+  for (const dep of specDependencies(spec, own)) if (!(await dependencyMerged(repo, dep))) open.push(dep);
+  return open;
+}
+
 const depChecked = new Map<string, number>();
 
 async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number }) {
@@ -1159,6 +1188,18 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       }
     }
     if (!phase) continue;
+    // Vor dem Bau: Steht in der Spec unter „Abhängigkeiten“ ein Feature, das noch nicht gemergt ist, wird gewartet
+    if (phase === "build" && current === "approved") {
+      const open = await openDependencies(cfg, repo, issue);
+      if (open.length) {
+        await setStage(repo, issue, "blocked");
+        await syncBoard(cfg, issue.url, "blocked");
+        await comment(repo, issue.number, "blocked:check",
+          `<!-- software-factory-needs: ${open.join(",")} -->\n### ⏳ Wartet auf ${open.join(", ")}\n\nLaut Spec (Abschnitt „Abhängigkeiten“) baut dieses Feature auf ${open.join(", ")} auf. Das ist noch nicht auf main gemergt.\n\n_Die Factory prüft automatisch erneut und baut, sobald der Pull Request dazu gemergt ist. Du musst nichts tun._`);
+        log("deps:waiting", { repo, issue: issue.number, needs: open });
+        continue;
+      }
+    }
     // Ein gemeinsamer Platz-Pool für alle Phasen. Ohne freien Platz bleibt das Issue in seinem Status und kommt beim nächsten Durchlauf dran.
     if (slots.free <= 0) continue;
     if (lost && !(await lostJob(cfg, repo, issue))) continue;

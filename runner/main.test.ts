@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, lstat
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  appRepoName, buildPrompt, isApproval, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
+  appRepoName, buildPrompt, isApproval, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
   requestedAppName, reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
@@ -355,4 +355,22 @@ test("Prompt für Konfliktlösung", () => {
   const p = buildPrompt(cfg(), "a/b", issue([]), "build", "conflict", "https://x/pull/2");
   assert.ok(p.includes("Konflikte mit dem Standard-Branch"));
   assert.ok(p.includes("https://x/pull/2"));
+});
+
+// ---------- Abhängigkeiten aus der Spec ----------
+
+test("Abhängigkeiten nur aus dem Abschnitt Abhängigkeiten der Spec", () => {
+  const spec = "# PROJ-3: UI\n\n## Abhängigkeiten\n- PROJ-1 (Liste)\n- PROJ-2: Hinweise\n\n## Außerhalb des Umfangs\n- Dunkelmodus (PROJ-9)\n";
+  assert.deepEqual(specDependencies(spec, "PROJ-3"), ["PROJ-1", "PROJ-2"]);
+  assert.deepEqual(specDependencies("# X\n\n## Abhängigkeiten\n- Keine\n"), []);
+  assert.deepEqual(specDependencies("# PROJ-2\n\n## Abhängigkeiten\n- PROJ-2, PROJ-1\n", "PROJ-2"), ["PROJ-1"]);
+  assert.deepEqual(specDependencies("# X\n\n## Abhängigkeiten\n- PROJ-4"), ["PROJ-4"]);
+});
+
+test("Spec-Pfad aus Issue oder späterer Antwort berechtigter Personen", () => {
+  setFactoryLogin("factory-bot");
+  const config = cfg({ allowedUsers: ["alex"] });
+  const i = { ...issue([c("mallory", "Spec: features/boese/spec.md"), c("alex", "Neue Version:\nSpec: features/PROJ-3-neu/spec.md")]), body: "Spec: features/PROJ-3-alt/spec.md\n\nText" };
+  assert.equal(specPathOf(config, i), "features/PROJ-3-neu/spec.md");
+  assert.equal(specPathOf(config, { ...issue([]), body: "kein Verweis" }), null);
 });
