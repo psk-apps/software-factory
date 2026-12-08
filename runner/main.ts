@@ -32,12 +32,18 @@ export type Config = {
   improve?: { everyDays?: number };
   /** Vorschau pro PR mit Passwortschutz (Nutzer "factory"). Mit domain über HTTPS, sonst http://<host>:<4000+slot> */
   preview?: { host: string; domain?: string; password: string; max?: number; memory?: string };
+  /** Organisations-Modus: Alle Repos der Organisation mit diesem Topic werden automatisch angebunden (Labels, Board). */
+  org?: { name: string; topic?: string };
+  /** Steuer-Repo für neue Apps: Issues mit Label `new-app` legen ein Repo aus dem Template an und richten es ein. */
+  hub?: { repo: string; template: string; visibility?: "private" | "public" };
 };
 
 type Comment = { author: { login: string } | null; body: string; createdAt: string };
-type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[]; comments: Comment[] };
-type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number };
-type Phase = "check" | "build" | "accept";
+type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[]; comments: Comment[]; author?: { login: string } | null };
+/** repo = Repo des Issues; target = Repo, in dem gearbeitet wird, falls abweichend (Einrichtung einer neuen App) */
+type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number; target?: string };
+/** init = Einrichtung einer neuen App (Issue im Steuer-Repo, Arbeit im neuen Repo) */
+type Phase = "check" | "build" | "accept" | "init";
 type Mode = "new" | "answer" | "change-request" | "retry" | "rework";
 
 const CONFIG_PATH = process.env.FACTORY_CONFIG ?? "/etc/software-factory/config.json";
@@ -55,7 +61,23 @@ const STATUS: Record<string, { name: string; color: string; description: string 
   done: { name: "Fertig", color: "GREEN", description: "Gemergt" },
   failed: { name: "Fehlgeschlagen", color: "RED", description: "Technisch hängen geblieben, Kommentar startet neuen Versuch" },
 };
-const STEPS: Record<string, string> = { architecture: "Architektur", implementing: "Umsetzung", verifying: "Tests" };
+const STEPS: Record<string, string> = { architecture: "Architektur", implementing: "Umsetzung", verifying: "Tests", setup: "Einrichtung" };
+/** Labels, die jedes angebundene Repo braucht (wie scripts/add-repo.sh) */
+const REPO_LABELS: [string, string, string][] = [
+  ["factory", "5319E7", "Die Software Factory soll dieses Issue bearbeiten"],
+  ["factory:new", "D4C5F9", "Factory: Neu, noch nicht geprüft"],
+  ["factory:checking", "BFD4F2", "Factory: prüft Spec bzw. Bug-Beschreibung"],
+  ["factory:question", "FBCA04", "Factory: Rückfrage, braucht eine Antwort von dir"],
+  ["factory:rejected", "B60205", "Factory: so nicht baubar, Spec überarbeiten"],
+  ["factory:approved", "8250DF", "Factory: freigegeben, wartet auf freien Platz"],
+  ["factory:working", "F9A03F", "Factory: in Arbeit (Architektur, Umsetzung, Tests)"],
+  ["factory:accepting", "1D76DB", "Factory: unabhängige Abnahme läuft"],
+  ["factory:review", "E99695", "Factory: PR bereit, du bist dran"],
+  ["factory:done", "0E8A16", "Factory: gemergt"],
+  ["factory:failed", "D93F0B", "Factory: technisch hängen geblieben"],
+];
+const NEW_APP_LABEL: [string, string, string] = ["new-app", "0E8A16", "Factory: neue App anlegen und einrichten"];
+const DEFAULT_TOPIC = "factory-app";
 // Alte Labels (vor dem neuen Status-Modell) → neue
 const LEGACY: Record<string, string> = {
   queued: "new", triage: "checking", investigating: "working", implementing: "working",
@@ -143,7 +165,7 @@ export function redact(text: string): string {
 
 // ---------- Dauerhafter Zustand pro Issue (nur für den Runner) ----------
 
-type IssueState = { lostRetries?: number };
+type IssueState = { lostRetries?: number; target?: string };
 const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.json`);
 function getState(cfg: Config, repo: string, n: number): IssueState {
   try { return JSON.parse(readFileSync(stateFile(cfg, repo, n), "utf8")); } catch { return {}; }
@@ -206,6 +228,58 @@ export function humanCommentsSinceFactory(cfg: Config, issue: Issue): Comment[] 
 async function findPr(repo: string, n: number, state: "open" | "merged" | "all") {
   const prs = JSON.parse(await gh(["pr", "list", "-R", repo, "--head", `factory/${n}`, "--state", state, "--json", "number,url,state"]));
   return prs[0] as { number: number; url: string; state: string } | undefined;
+}
+
+// ---------- Organisations-Modus: Repos automatisch finden und anbinden ----------
+
+const preparedRepos = new Set<string>();
+let discovered: { at: number; repos: string[] } = { at: 0, repos: [] };
+
+/** Labels anlegen und mit dem Board verknüpfen. Einmal pro Repo und Runner-Start. */
+async function ensureRepo(cfg: Config, repo: string, extraLabels: [string, string, string][] = []) {
+  if (preparedRepos.has(repo)) return;
+  for (const [name, color, description] of [...REPO_LABELS, ...extraLabels]) {
+    await gh(["label", "create", name, "-R", repo, "--color", color, "--description", description, "--force"]);
+  }
+  if (cfg.project) {
+    await gh(["project", "link", String(cfg.project.number), "--owner", cfg.project.owner, "--repo", repo]).catch(() => {});
+  }
+  preparedRepos.add(repo);
+  log("repo:prepared", { repo });
+}
+
+/** Alle Repos, die die Factory bearbeitet: feste Liste plus (im Organisations-Modus) alle Repos mit dem Topic. */
+export function effectiveRepos(cfg: Config, found: string[]): string[] {
+  const all = [...(cfg.repos ?? []), ...found].filter((r) => r && r !== "DEIN-GITHUB-NAME/dein-repo" && r !== cfg.hub?.repo);
+  return [...new Set(all.map((r) => r.trim()))];
+}
+
+async function discoverRepos(cfg: Config): Promise<string[]> {
+  if (!cfg.org) return [];
+  if (Date.now() - discovered.at < 5 * 60_000) return discovered.repos;
+  try {
+    const list = JSON.parse(await gh(["repo", "list", cfg.org.name, "--topic", cfg.org.topic ?? DEFAULT_TOPIC,
+      "--no-archived", "--json", "nameWithOwner", "--limit", "500"])) as { nameWithOwner: string }[];
+    const repos = list.map((r) => r.nameWithOwner);
+    const fresh = repos.filter((r) => !discovered.repos.includes(r));
+    discovered = { at: Date.now(), repos };
+    if (fresh.length) log("org:repos", { org: cfg.org.name, new: fresh, total: repos.length });
+  } catch (e) {
+    log("org:error", { org: cfg.org.name, error: String(e) });
+  }
+  return discovered.repos;
+}
+
+/** Repo-Name aus dem Titel eines „Neue App"-Issues, z. B. „Neue App: Einkaufsliste für Familie" → „einkaufsliste-fuer-familie".
+ *  Eine Zeile `Repo: name` im Text hat Vorrang. */
+export function appRepoName(title: string, body = ""): string | null {
+  const explicit = body.match(/^\s*Repo:\s*([A-Za-z0-9._-]+)\s*$/m)?.[1];
+  const raw = explicit ?? title.replace(/^\s*(neue\s+app|new\s+app)\s*[:\-–]\s*/i, "");
+  const slug = raw.toLowerCase()
+    .replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss")
+    .normalize("NFKD").replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-z0-9._-]+/g, "-").replace(/-{2,}/g, "-").replace(/^[-._]+|[-._]+$/g, "").slice(0, 50).replace(/[-._]+$/, "");
+  return slug.length >= 2 ? slug : null;
 }
 
 // ---------- Board (GitHub Projects, optional) ----------
@@ -292,12 +366,13 @@ async function listContainers(): Promise<Container[]> {
       mode: info.Config.Labels["sf.mode"] ?? "new",
       finishedAt: info.State.FinishedAt,
       running: info.State.Running, startedAt: info.State.StartedAt, exitCode: info.State.ExitCode,
+      target: info.Config.Labels["sf.target"] || undefined,
     });
   }
   return result;
 }
 
-export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string): string {
+export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string, target?: string): string {
   const modeText: Record<Mode, string> = {
     new: "Neuer Lauf",
     answer: "Fortsetzung nach einer Antwort des Menschen (siehe letzte Kommentare)",
@@ -316,12 +391,17 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     ? `Phase **Prüfung**: Prüfe nur, entwickle nichts. Beginne mit \`factory-report checking "..."\` und ende mit approved (vorher Testszenarien nach /scenarios/scenarios.md), question oder rejected.`
     : phase === "build"
       ? `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Beginne mit \`factory-report architecture "..."\` (bei Änderungswunsch oder Rückgabe aus der Abnahme direkt mit implementing). Ende mit built.`
-      : `Phase **Abnahme**: Du bist der unabhängige Prüfer für den PR ${prUrl ?? ""}. Ende mit accepted, rework oder (nur in der letzten Runde) unresolved.`;
+      : phase === "init"
+        ? `Phase **Einrichtung**: Richte das neue Projekt ${target ?? ""} mit dem Skill \`setup\` ein. Beginne mit \`factory-report setup "..."\` und ende mit ready, question oder failed.`
+        : `Phase **Abnahme**: Du bist der unabhängige Prüfer für den PR ${prUrl ?? ""}. Ende mit accepted, rework oder (nur in der letzten Runde) unresolved.`;
+  const phaseName: Record<Phase, string> = { check: "Prüfung", build: "Bau", accept: "Abnahme", init: "Einrichtung" };
   return [
     `# Auftrag`,
-    `- Repo: ${repo}`, `- Issue: #${issue.number} (${issue.url})`, `- Branch: factory/${issue.number}`,
+    ...(phase === "init"
+      ? [`- Neues Repo: ${target} (liegt unter /work/repo, Branch main)`, `- Auftrag im Steuer-Repo: ${repo}, Issue #${issue.number} (${issue.url})`]
+      : [`- Repo: ${repo}`, `- Issue: #${issue.number} (${issue.url})`, `- Branch: factory/${issue.number}`]),
     `- Workflow: ${cfg.workflow} (Beschreibung: /factory/workflows/${cfg.workflow}/workflow.md)`,
-    `- Phase: ${phase === "check" ? "Prüfung" : phase === "build" ? "Bau" : "Abnahme"}`,
+    `- Phase: ${phaseName[phase]}`,
     `- Modus: ${modeText[mode]}`,
     ...(extra ? [`- ${extra}`] : []),
     ``, `## Issue: ${issue.title}`, ``, issue.body || "_(kein Text)_",
@@ -348,41 +428,43 @@ async function imageFor(cfg: Config, repo: string): Promise<string> {
   return tag;
 }
 
-async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string) {
+async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string, target?: string) {
   const name = containerName(repo, issue.number);
   const dir = jobDir(cfg, repo, issue.number);
   mkdirSync(dir, { recursive: true });
   chownSync(dir, CONTAINER_UID, CONTAINER_UID);
   for (const f of ["status.json", "verify.json", "verify.md"]) rmSync(join(dir, f), { force: true });
-  writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra));
+  writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra, target));
 
   if (phase === "check" && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}claimed`))) {
     await comment(repo, issue.number, "claimed",
       `🏭 Die Factory hat das Issue übernommen und prüft es jetzt. Den Fortschritt siehst du am Status (Label bzw. Board).`);
   }
-  const status = phase === "check" ? "checking" : phase === "build" ? "working" : "accepting";
+  const status = phase === "check" ? "checking" : phase === "accept" ? "accepting" : "working";
   // Testszenarien liegen außerhalb des Repos: Prüfung schreibt sie, Abnahme liest sie, der Bau sieht sie nie
   const scen = scenarioDir(cfg, repo, issue.number);
   mkdirSync(scen, { recursive: true });
   chownSync(scen, CONTAINER_UID, CONTAINER_UID);
   const scenarioMount = phase === "check" ? ["-v", `${scen}:/scenarios`] : phase === "accept" ? ["-v", `${scen}:/scenarios:ro`] : [];
   await setStage(repo, issue, status);
-  await syncBoard(cfg, issue.url, status);
+  await syncBoard(cfg, issue.url, status, phase === "init" ? "setup" : undefined);
 
   const ghToken = (await gh(["auth", "token"])).trim();
   const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
+  // Einrichtung: Issue (und Rückmeldungen) im Steuer-Repo, Arbeit direkt auf main des neuen Repos
+  const targetEnv = target ? ["-e", `TARGET_REPO=${target}`, "--label", `sf.target=${target}`] : [];
   await docker(["rm", "-f", name]).catch(() => {});
   await docker([
     "run", "-d", "--name", name,
     "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`,
     ...agentLimits(cfg),
-    "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
-    "-e", `MODEL=${cfg.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
+    "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=${target ? "main" : `factory/${issue.number}`}`,
+    "-e", `MODEL=${cfg.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`, ...targetEnv,
     "-e", "GH_TOKEN", "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     "-v", `${dir}:/work`, ...scenarioMount,
-    await imageFor(cfg, repo),
+    target ? cfg.image : await imageFor(cfg, repo),
   ], { GH_TOKEN: ghToken });
-  log("job:started", { repo, issue: issue.number, phase, mode, container: name });
+  log("job:started", { repo, issue: issue.number, phase, mode, container: name, ...(target ? { target } : {}) });
 }
 
 /** Nach einem Bau-Lauf: Sind die Pflicht-Checks auf genau dem gepushten Stand grün und ist die Spec unverändert? */
@@ -405,6 +487,22 @@ async function checkBuild(repo: string, issue: number, dir: string, prUrl?: stri
   return null;
 }
 
+/** Nach der Einrichtung: Liegt das Grundgerüst auf main und sind die Checks darauf grün? */
+async function checkInit(target: string, dir: string): Promise<string | null> {
+  let head = "";
+  try { head = (await gh(["api", `repos/${target}/git/ref/heads/main`, "--jq", ".object.sha"])).trim(); } catch {}
+  if (!head) return `Auf \`main\` von ${target} liegt kein Stand.`;
+  // Stacks mit eigener Laufzeit (.factory/Dockerfile) lassen sich im Standard-Image nicht prüfen: Checks laufen dann beim ersten Bau
+  const ownImage = await gh(["api", `repos/${target}/contents/.factory/Dockerfile`, "--jq", ".sha"]).then(() => true).catch(() => false);
+  if (ownImage) return null;
+  const verify = readJobJson(join(dir, "verify.json"));
+  if (!verify || verify.ok !== true || !Array.isArray(verify.results) || verify.results.length === 0) {
+    return "Die Checks aus `.factory/setup.json` wurden nicht ausgeführt oder sind nicht grün (`factory-verify`).";
+  }
+  if (verify.sha !== head) return `Die Checks liefen auf \`${String(verify.sha).slice(0, 7)}\`, auf main liegt aber \`${head.slice(0, 7)}\`.`;
+  return null;
+}
+
 /** Wertet einen beendeten Container aus und räumt ihn weg. `reason` = Grund, warum der Runner ihn beendet hat. */
 async function finish(cfg: Config, c: Container, reason?: string) {
   const dir = jobDir(cfg, c.repo, c.issue);
@@ -417,11 +515,13 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     check: ["approved", "question", "rejected", "failed"],
     build: ["accepting", "question", "failed"],
     accept: ["review", "working", "question", "failed"], // working = Rückgabe an die Entwicklung
+    init: ["done", "question", "failed"],
   };
   let problem = reason ?? null;
   if (!problem && !(status.status && endStates[c.phase].includes(status.status))) problem = "Der Lauf hat kein Ergebnis gemeldet.";
   if (!problem && (c.exitCode !== 0 || result.is_error)) problem = `Claude Code wurde mit einem Fehler beendet (Exit-Code ${c.exitCode}).`;
   if (!problem && c.phase === "build" && status.status === "accepting") problem = await checkBuild(c.repo, c.issue, dir, status.pr);
+  if (!problem && c.phase === "init" && status.status === "done") problem = await checkInit(c.target ?? "", dir);
   const ended = !problem;
   const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : "failed";
 
@@ -451,7 +551,13 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   }) + "\n");
 
   if (ended) {
-    setState(cfg, c.repo, c.issue, {});
+    // Das Ziel-Repo einer Einrichtung muss für Wiederaufnahmen erhalten bleiben
+    setState(cfg, c.repo, c.issue, c.target ? { target: c.target } : {});
+    if (c.phase === "init" && status.status === "done") {
+      await gh(["issue", "close", String(c.issue), "-R", c.repo, "--reason", "completed"]).catch((e) => log("hub:close-error", { error: String(e) }));
+      rmSync(jobDir(cfg, c.repo, c.issue), { recursive: true, force: true });
+      log("hub:ready", { issue: c.issue, target: c.target });
+    }
   } else {
     let detail = typeof result.result === "string" ? result.result.slice(-1500) : "";
     if (!detail) detail = errTail.slice(-800);
@@ -648,8 +754,119 @@ async function lostJob(cfg: Config, repo: string, issue: Issue): Promise<boolean
   await syncBoard(cfg, issue.url, "failed");
   await comment(repo, issue.number, `failed:${lastFactoryMarker(issue)?.phase ?? "build"}`,
     `### ⚠️ Der Lauf ist wiederholt verloren gegangen\n\nDie Factory startet ihn nicht noch einmal automatisch, damit keine Endlosschleife entsteht.\n\n_Schreib einen Kommentar, dann versucht sie es erneut._`);
-  setState(cfg, repo, issue.number, {});
+  setState(cfg, repo, issue.number, s.target ? { target: s.target } : {});
   return false;
+}
+
+// ---------- Steuer-Repo: neue Apps anlegen ----------
+// Ein Issue mit Label `new-app` im Steuer-Repo (z. B. vom Handy): Der Runner legt das Repo aus dem Template an
+// (deterministisch, ohne Agent), ein Agent richtet es danach ein (Stack, Grundgerüst, setup.json) und pusht auf main.
+
+/** Neuester Repo-Name: aus einer `Repo:`-Zeile in Antworten berechtigter Personen, sonst aus Titel bzw. Text des Issues. */
+export function requestedAppName(cfg: Config, issue: Issue): string | null {
+  const answers = issue.comments.filter((c) => !isFactoryComment(c) && isTrusted(cfg, loginOf(c)) && /^\s*Repo:/m.test(c.body));
+  const last = answers[answers.length - 1];
+  return last ? appRepoName("", last.body) : appRepoName(issue.title, issue.body ?? "");
+}
+
+async function askHub(cfg: Config, issue: Issue, text: string) {
+  const hub = cfg.hub!.repo;
+  await setStage(hub, issue, "question");
+  await syncBoard(cfg, issue.url, "question");
+  await comment(hub, issue.number, "question:init", `### ❓ Rückfrage\n\n${text}\n\n_Antworte einfach hier im Issue. Die Factory macht danach automatisch weiter._`);
+}
+
+/** Legt das Repo für ein „Neue App"-Issue an (falls noch nicht geschehen) und gibt seinen Namen zurück. */
+async function prepareApp(cfg: Config, issue: Issue): Promise<string | null> {
+  const hub = cfg.hub!;
+  const org = hub.repo.split("/")[0];
+  const state = getState(cfg, hub.repo, issue.number);
+  if (state.target) { await ensureRepo(cfg, state.target); return state.target; }
+
+  const name = requestedAppName(cfg, issue);
+  if (!name) {
+    await askHub(cfg, issue, "Aus dem Titel lässt sich kein Repo-Name ableiten.\n\nSchreib den gewünschten Namen als eigene Zeile, z. B.:\n\n`Repo: einkaufsliste`");
+    return null;
+  }
+  const target = `${org}/${name}`;
+  const exists = await gh(["repo", "view", target, "--json", "name"]).then(() => true).catch(() => false);
+  if (exists) {
+    await askHub(cfg, issue, `Das Repo **${target}** gibt es schon. Die Factory überschreibt keine bestehenden Repos.\n\nSchreib einen anderen Namen als eigene Zeile, z. B.:\n\n\`Repo: ${name}-2\``);
+    return null;
+  }
+
+  await gh(["repo", "create", target, `--${hub.visibility ?? "private"}`, "--template", hub.template]);
+  // GitHub erzeugt Repos aus Templates asynchron: warten, bis der erste Commit da ist
+  for (let i = 0; i < 30; i++) {
+    if (await gh(["api", `repos/${target}/commits?per_page=1`]).then(() => true).catch(() => false)) break;
+    await Bun.sleep(2000);
+  }
+  await gh(["repo", "edit", target, "--add-topic", cfg.org?.topic ?? DEFAULT_TOPIC]);
+  await ensureRepo(cfg, target);
+  setState(cfg, hub.repo, issue.number, { ...state, target });
+  discovered.at = 0; // beim nächsten Durchlauf neu einlesen
+  await comment(hub.repo, issue.number, "created",
+    `### 📦 Repo angelegt: https://github.com/${target}\n\nDie Factory richtet es jetzt ein: Stack, Grundgerüst und \`.factory/setup.json\`. Bei offenen Fragen meldet sie sich hier.`);
+  log("hub:created", { issue: issue.number, target });
+  return target;
+}
+
+async function tickHub(cfg: Config, containers: Container[], slots: { free: number }) {
+  const hub = cfg.hub!.repo;
+  await ensureRepo(cfg, hub, [NEW_APP_LABEL]);
+  const issues: Issue[] = JSON.parse(await gh(["issue", "list", "-R", hub, "--label", NEW_APP_LABEL[0], "--state", "open",
+    "--json", "number,title,body,url,labels,comments,author", "--limit", "50"]));
+  issues.sort((a, b) => a.number - b.number);
+  const open = new Set(issues.map((i) => i.number));
+
+  for (const c of containers.filter((c) => c.repo === hub && !open.has(c.issue))) {
+    log("job:stopped", { repo: hub, issue: c.issue, reason: "Issue geschlossen oder Label entfernt" });
+    await docker(["kill", c.name]).catch(() => {});
+    await docker(["rm", "-f", c.name]).catch(() => {});
+    slots.free++;
+  }
+
+  for (const issue of issues) {
+    if (containers.some((c) => c.repo === hub && c.issue === issue.number)) {
+      if (stageOf(issue)) await syncBoard(cfg, issue.url, stageOf(issue)!, "setup");
+      continue;
+    }
+    // Neue Repos anlegen darf nur, wer der Factory Aufträge geben darf
+    const author = issue.author?.login ?? "";
+    if (!isTrusted(cfg, author)) {
+      if (!issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}untrusted`))) {
+        await comment(hub, issue.number, "untrusted", `⛔ ${author || "Unbekannt"} darf der Factory keine neuen Apps in Auftrag geben (\`allowedUsers\` in der Config).`);
+      }
+      continue;
+    }
+    if (!stageOf(issue)) await setStage(hub, issue, "new");
+    const current = stageOf(issue)!;
+    await syncBoard(cfg, issue.url, current);
+
+    const answered = humanCommentsSinceFactory(cfg, issue).length > 0;
+    let mode: Mode | null = null;
+    let lost = false;
+    if (current === "new") mode = "new";
+    else if (current === "working") { mode = "retry"; lost = true; }                // Lauf verloren (z. B. Neustart)
+    else if (answered && current === "question") mode = "answer";
+    else if (answered && current === "failed") mode = "retry";
+    if (!mode || slots.free <= 0) continue;
+    if (lost && !(await lostJob(cfg, hub, issue))) continue;
+
+    let target: string | null = null;
+    try { target = await prepareApp(cfg, issue); }
+    catch (e) {
+      // Z. B. fehlende Rechte des Factory-Accounts in der Organisation: sichtbar machen statt jede Runde neu zu versuchen
+      log("hub:error", { issue: issue.number, error: String(e) });
+      await setStage(hub, issue, "failed");
+      await syncBoard(cfg, issue.url, "failed");
+      await comment(hub, issue.number, "failed:init", `### ⚠️ Das Repo konnte nicht angelegt werden\n\n\`\`\`\n${redact(String(e)).replace(/```/g, "'''").slice(0, 1500)}\n\`\`\`\n\n_Prüf die Rechte des Factory-Accounts in der Organisation (Repos anlegen erlaubt?) und schreib dann einen Kommentar, dann versucht sie es erneut._`);
+      continue;
+    }
+    if (!target) continue;
+    await launch(cfg, hub, issue, "init", mode, undefined, undefined, target);
+    slots.free--;
+  }
 }
 
 async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number }) {
@@ -766,9 +983,18 @@ async function tick(cfg: Config) {
   const improving = await improveRunning(cfg);
   const slots = { free: cfg.maxParallel - containers.length - (improving ? 1 : 0) };
 
+  // Neue Apps aus dem Steuer-Repo zuerst: sie sind meist schnell erledigt und schalten weitere Arbeit frei
+  if (cfg.hub) {
+    try { await tickHub(cfg, containers, slots); }
+    catch (e) { log("hub:error", { repo: cfg.hub.repo, error: String(e) }); }
+  }
+
   // Ein fehlerhaftes Repo darf die anderen nicht blockieren
-  for (const repo of cfg.repos) {
-    try { await tickRepo(cfg, repo, containers, slots); }
+  for (const repo of effectiveRepos(cfg, await discoverRepos(cfg))) {
+    try {
+      if (cfg.org) await ensureRepo(cfg, repo);
+      await tickRepo(cfg, repo, containers, slots);
+    }
     catch (e) { log("repo:error", { repo, error: String(e) }); }
   }
 
@@ -792,6 +1018,8 @@ async function main() {
     login: FACTORY_LOGIN, allowedUsers: cfg.allowedUsers ?? [],
     preview: cfg.preview ? previewLink(cfg, 1).replace(/:4001$/, ":4001…") : "aus",
     containerUid: CONTAINER_UID, repos: cfg.repos, maxParallel: cfg.maxParallel, model: cfg.model, workflow: cfg.workflow,
+    ...(cfg.org ? { org: cfg.org.name, topic: cfg.org.topic ?? DEFAULT_TOPIC } : {}),
+    ...(cfg.hub ? { hub: cfg.hub.repo, template: cfg.hub.template } : {}),
   });
   while (true) {
     try {
