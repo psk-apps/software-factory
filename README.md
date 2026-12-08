@@ -13,7 +13,7 @@ Eine Software Factory mit Claude Code, die rund um die Uhr auf deinem eigenen Se
 1. Du schreibst lokal mit Claude Code die Spec (`/write-spec`), prüfst sie und pushst sie.
 2. Du übergibst sie mit `/to-factory` an die Factory. Das legt ein GitHub Issue mit Label `factory` an, das auf die Spec zeigt.
 3. Ein Agent auf deinem Server prüft die Spec und schreibt Testszenarien. Ein zweiter Agent entwickelt: Architektur, Umsetzung, Tests, Pull Request mit Belegen (Checks, Screenshots, getroffene Annahmen). Ein dritter, unabhängiger Agent nimmt das Ergebnis mit den Testszenarien ab, die der Entwickler nie gesehen hat. Ist etwas unklar, fragt die Factory im Issue nach und macht weiter, sobald du antwortest.
-4. Du prüfst den Pull Request und mergst. **Gemergt wird immer von dir.**
+4. Du prüfst den Pull Request und mergst, entweder selbst oder mit einem Kommentar `/merge` (bzw. „passt“) im Issue. **Gemergt wird nur auf deine Freigabe.** Bekommt ein offener PR Konflikte mit `main` (z. B. weil inzwischen eine neue Spec gepusht wurde), löst die Factory sie selbst und lässt das Ergebnis erneut abnehmen.
 
 Baut ein Feature auf einem anderen auf, das noch nicht gemergt ist, wartet die Factory (Status **Wartet**) und macht nach dem Merge automatisch weiter. Den Vorschau-Link postet sie in den Pull Request und ins Issue.
 

@@ -38,6 +38,8 @@ export type Config = {
   hub?: { repo: string; template: string; visibility?: "private" | "public" };
   /** Zeitzone für Uhrzeiten in Kommentaren (z. B. „weiter ab 15:00“). Standard: Europe/Berlin */
   timeZone?: string;
+  /** Wie die Factory auf deine Freigabe (`/merge` im Issue) mergt. Standard: squash */
+  mergeMethod?: "squash" | "merge" | "rebase";
 };
 
 type Comment = { author: { login: string } | null; body: string; createdAt: string };
@@ -46,7 +48,7 @@ type Issue = { number: number; title: string; body: string; url: string; labels:
 type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number; target?: string };
 /** init = Einrichtung einer neuen App (Issue im Steuer-Repo, Arbeit im neuen Repo) */
 type Phase = "check" | "build" | "accept" | "init";
-type Mode = "new" | "answer" | "change-request" | "retry" | "rework" | "unblocked";
+type Mode = "new" | "answer" | "change-request" | "retry" | "rework" | "unblocked" | "conflict";
 
 const CONFIG_PATH = process.env.FACTORY_CONFIG ?? "/etc/software-factory/config.json";
 const MARK = "<!-- software-factory:";
@@ -170,7 +172,10 @@ export function redact(text: string): string {
 // ---------- Dauerhafter Zustand pro Issue (nur für den Runner) ----------
 
 /** limitResume: Der letzte Lauf wurde wegen des Nutzungslimits angehalten und zählt beim Weitermachen nicht als verloren. */
-type IssueState = { lostRetries?: number; target?: string; limitResume?: boolean; unblockedFor?: string };
+/** approved: Mensch hat per Kommentar freigegeben, die Factory mergt sobald möglich (auch nach einer Konfliktlösung).
+ *  conflictFor/conflictFixes: Stand, für den zuletzt eine Konfliktlösung gestartet wurde, und wie oft. */
+type IssueState = { lostRetries?: number; target?: string; limitResume?: boolean; unblockedFor?: string;
+  approved?: boolean; conflictFor?: string; conflictFixes?: number; conflictGivenUp?: boolean };
 const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.json`);
 function getState(cfg: Config, repo: string, n: number): IssueState {
   try { return JSON.parse(readFileSync(stateFile(cfg, repo, n), "utf8")); } catch { return {}; }
@@ -445,6 +450,7 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     answer: "Fortsetzung nach einer Antwort des Menschen (siehe letzte Kommentare)",
     "change-request": `Änderungswunsch zum offenen PR ${prUrl ?? ""} (siehe letzte Kommentare). Arbeite auf demselben Branch weiter, keinen neuen PR öffnen.`,
     retry: "Erneuter Versuch nach einem Fehler (siehe letzte Kommentare für Hinweise)",
+    conflict: `Der PR ${prUrl ?? ""} hat Konflikte mit dem Standard-Branch. Hole ihn in deinen Branch (\`git fetch origin\` und \`git merge origin/<standard-branch>\`, kein Rebase, kein force-push) und löse die Konflikte so, dass beide Seiten erhalten bleiben (in \`features/INDEX.md\`: Einträge von main übernehmen, Status deines Features aus dem Branch). Sonst nichts ändern. Danach direkt \`factory-report verifying\`, Checks, pushen, \`built\` mit derselben PR-URL.`,
     unblocked: "Die Voraussetzungen, auf die das Issue gewartet hat, sind jetzt auf dem Standard-Branch gemergt. Prüfe erneut (aktueller Stand von main).",
     rework: `Rückgabe aus der Abnahme: Behebe die Befunde aus dem letzten Kommentar „Abnahme nicht bestanden" am offenen PR ${prUrl ?? ""}.`,
   };
@@ -458,7 +464,7 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
   const start = phase === "check"
     ? `Phase **Prüfung**: Prüfe nur, entwickle nichts. Beginne mit \`factory-report checking "..."\` und ende mit approved (vorher Testszenarien nach /scenarios/scenarios.md), question, blocked oder rejected.`
     : phase === "build"
-      ? `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Beginne mit \`factory-report architecture "..."\` (bei Änderungswunsch oder Rückgabe aus der Abnahme direkt mit implementing). Ende mit built.`
+      ? `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Beginne mit \`factory-report architecture "..."\` (bei Änderungswunsch, Konflikt oder Rückgabe aus der Abnahme direkt mit implementing bzw. verifying). Ende mit built.`
       : phase === "init"
         ? `Phase **Einrichtung**: Richte das neue Projekt ${target ?? ""} mit dem Skill \`setup\` ein. Beginne mit \`factory-report setup "..."\` und ende mit ready, question oder failed.`
         : `Phase **Abnahme**: Du bist der unabhängige Prüfer für den PR ${prUrl ?? ""}. Ende mit accepted, rework oder (nur in der letzten Runde) unresolved.`;
@@ -961,6 +967,50 @@ async function tickHub(cfg: Config, containers: Container[], slots: { free: numb
   }
 }
 
+// ---------- Freigabe per Kommentar und Konflikte ----------
+// Im Status Review: Ein Kommentar wie `/merge` oder „passt“ gibt den PR frei, die Factory mergt ihn.
+// Hat der PR Konflikte mit main, löst ein Bau-Lauf sie (auch ohne Freigabe), danach folgen Abnahme und ggf. der Merge.
+
+/** Ist der Kommentar eine Freigabe? Nur, wenn er aus nichts anderem besteht (kein „passt nicht“, keine Sätze). */
+export function isApproval(body: string): boolean {
+  return /^\s*(\/?(merge|mergen|approve|approved|lgtm|ok|okay|freigabe|freigeben|freigegeben|bestätigt|bestätigen|passt)|👍|✅)[\s.!]*$/iu.test(body);
+}
+
+/** Merge nach Freigabe bzw. Konflikt erkennen. Gibt den Kopf-Stand zurück, wenn eine Konfliktlösung nötig ist. */
+async function reviewAction(cfg: Config, repo: string, issue: Issue, pr: { number: number; url: string }): Promise<string | null> {
+  const st = getState(cfg, repo, issue.number);
+  const info = JSON.parse(await gh(["pr", "view", String(pr.number), "-R", repo, "--json", "mergeable,headRefOid"])) as { mergeable: string; headRefOid: string };
+  if (info.mergeable === "CONFLICTING") {
+    if (st.conflictFor === info.headRefOid) return null; // für diesen Stand schon versucht
+    if ((st.conflictFixes ?? 0) >= 2) {
+      if (!st.conflictGivenUp) {
+        setState(cfg, repo, issue.number, { ...st, conflictGivenUp: true });
+        await comment(repo, issue.number, "conflict",
+          `### ⚠️ Konflikt mit main\n\nDer Pull Request ${pr.url} hat Konflikte, die die Factory zweimal nicht automatisch lösen konnte. Bitte selbst lösen, danach mergt sie auf deine Freigabe.`);
+      }
+      return null;
+    }
+    return info.headRefOid;
+  }
+  if (info.mergeable === "MERGEABLE" && (st.conflictFixes || st.conflictGivenUp)) {
+    setState(cfg, repo, issue.number, { ...st, conflictFixes: 0, conflictGivenUp: false });
+  }
+  if (st.approved && info.mergeable === "MERGEABLE") {
+    try {
+      await gh(["pr", "merge", String(pr.number), "-R", repo, `--${cfg.mergeMethod ?? "squash"}`]);
+      log("review:merged", { repo, issue: issue.number, pr: pr.number });
+      await comment(repo, issue.number, "merged", `### ✅ Auf deine Freigabe gemergt: ${pr.url}`);
+    } catch (e) {
+      setState(cfg, repo, issue.number, { ...getState(cfg, repo, issue.number), approved: false });
+      log("review:merge-error", { repo, issue: issue.number, error: String(e) });
+      const detail = redact(String(e)).replace(/```/g, "'''").slice(0, 800);
+      await comment(repo, issue.number, "merge-failed",
+        "### ⚠️ Mergen hat nicht geklappt\n\n```\n" + detail + "\n```\n\n_Bitte im Pull Request selbst mergen oder die Ursache beheben und erneut `/merge` kommentieren._");
+    }
+  }
+  return null;
+}
+
 // ---------- Abhängigkeiten zwischen Issues ----------
 // Die Prüfung meldet `blocked --needs PROJ-1,#12`, wenn eine Voraussetzung noch nicht auf main ist.
 // Der Runner prüft wartende Issues nach jedem Merge (und sonst alle 5 Minuten) und startet sie automatisch.
@@ -1068,6 +1118,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     let mode: Mode = "new";
     let prUrl: string | undefined;
     let lost = false;
+    let conflictHead: string | null = null;
     const marker = lastFactoryMarker(issue);
     const answered = humanCommentsSinceFactory(cfg, issue).length > 0;
     if (current === "new") phase = "check";
@@ -1085,14 +1136,34 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     else if (current === "blocked" && answered) { phase = "check"; mode = "answer"; }         // Mensch meldet sich: neu prüfen
     else if (current === "blocked" && unblocked.has(issue.number)) { phase = "check"; mode = "unblocked"; }
     else if (answered && current === "failed") { phase = (marker?.phase as Phase) ?? "build"; mode = "retry"; }
-    else if (answered && current === "review") {
-      prUrl = (await findPr(repo, issue.number, "open"))?.url;
-      if (prUrl) { phase = "build"; mode = "change-request"; }
+    else if (current === "review") {
+      const pr = await findPr(repo, issue.number, "open");
+      if (pr) {
+        const humans = humanCommentsSinceFactory(cfg, issue);
+        const last = humans[humans.length - 1];
+        const st = getState(cfg, repo, issue.number);
+        if (last && isApproval(last.body)) {
+          if (!st.approved) { setState(cfg, repo, issue.number, { ...st, approved: true }); log("review:approved", { repo, issue: issue.number, by: loginOf(last) }); }
+        } else if (last) {
+          // Änderungswunsch: eine frühere Freigabe gilt nicht mehr
+          if (st.approved) setState(cfg, repo, issue.number, { ...st, approved: false });
+          prUrl = pr.url; phase = "build"; mode = "change-request";
+        }
+        if (!phase) {
+          conflictHead = await reviewAction(cfg, repo, issue, pr);
+          if (conflictHead) { prUrl = pr.url; phase = "build"; mode = "conflict"; }
+        }
+      }
     }
     if (!phase) continue;
     // Ein gemeinsamer Platz-Pool für alle Phasen. Ohne freien Platz bleibt das Issue in seinem Status und kommt beim nächsten Durchlauf dran.
     if (slots.free <= 0) continue;
     if (lost && !(await lostJob(cfg, repo, issue))) continue;
+    if (conflictHead) {
+      const st = getState(cfg, repo, issue.number);
+      setState(cfg, repo, issue.number, { ...st, conflictFor: conflictHead, conflictFixes: (st.conflictFixes ?? 0) + 1 });
+      log("review:conflict", { repo, issue: issue.number, pr: prUrl });
+    }
 
     if (phase === "accept") {
       if (!prUrl) prUrl = (await findPr(repo, issue.number, "open"))?.url;

@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, lstat
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  appRepoName, buildPrompt, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
+  appRepoName, buildPrompt, isApproval, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
   requestedAppName, reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
@@ -342,4 +342,17 @@ test("factory-report blocked verlangt gültige Voraussetzungen", () => {
   const r = spawnSync("bash", ["image/bin/factory-report", "blocked", "fehlt", "--needs", "irgendwas"], { env: { ...process.env, REPO: "a/b", ISSUE: "1" }, encoding: "utf8" });
   assert.equal(r.status, 2);
   assert.ok(r.stderr.includes("--needs"));
+});
+
+// ---------- Freigabe per Kommentar ----------
+
+test("Freigabe nur bei eindeutigem Kommentar", () => {
+  for (const ok of ["/merge", "merge", "Passt!", "passt", "LGTM", "👍", "✅", "  /approve  ", "Freigegeben.", "bestätigt"]) assert.equal(isApproval(ok), true, ok);
+  for (const no of ["passt nicht", "merge bitte noch nicht", "Kannst du den Button grün machen?", "ok, aber Schrift größer", ""]) assert.equal(isApproval(no), false, no);
+});
+
+test("Prompt für Konfliktlösung", () => {
+  const p = buildPrompt(cfg(), "a/b", issue([]), "build", "conflict", "https://x/pull/2");
+  assert.ok(p.includes("Konflikte mit dem Standard-Branch"));
+  assert.ok(p.includes("https://x/pull/2"));
 });
