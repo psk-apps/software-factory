@@ -29,6 +29,8 @@ Deine Umgebung:
 
 Ziel: eine klare Entscheidung in wenigen Minuten. **Kein Code, keine Commits, kein Push.**
 
+Du prüfst gegen den **Standard-Branch** (`main`). Was nur in offenen PRs liegt, gibt es für dieses Issue noch nicht.
+
 1. `factory-report checking "<was du prüfst>"`
 2. Lies Issue und alle Kommentare. Antworten des Menschen auf frühere Fragen gelten verbindlich.
 3. Entscheide: **Feature** (neues Verhalten) oder **Bug** (Verhalten weicht vom erwarteten ab).
@@ -44,7 +46,9 @@ Ziel: eine klare Entscheidung in wenigen Minuten. **Kein Code, keine Commits, ke
   - Fehlen Voraussetzungen (ein Feature, das die Spec braucht, ist noch nicht gebaut)?
 - Entscheidung:
   - **Klein und eindeutig klärbar** (ein Kriterium unklar, eine Entscheidung fehlt) → `question`
-  - **Grundlegend nicht baubar**, die Spec muss überarbeitet werden (widersprüchlich, nicht testbar, außerhalb des Stacks, Voraussetzung fehlt) → `rejected` mit Grund und dem, was der Mensch ändern muss
+  - **Voraussetzung noch nicht auf dem Standard-Branch**, aber als Feature geplant oder in Arbeit (steht in `features/INDEX.md`, hat ein Issue oder einen offenen PR) → **warten statt ablehnen**:
+    `factory-report blocked "<was fehlt und warum es gebraucht wird>" --needs "PROJ-1"` (mehrere mit Komma, Issues als `#12`). Die Factory startet die Prüfung automatisch neu, sobald der PR dazu gemergt ist. Keine Testszenarien schreiben.
+  - **Grundlegend nicht baubar**, die Spec muss überarbeitet werden (widersprüchlich, nicht testbar, außerhalb des Stacks, Voraussetzung existiert nirgends) → `rejected` mit Grund und dem, was der Mensch ändern muss
   - **Baubar** → zuerst die **Testszenarien** schreiben (siehe unten), dann `factory-report approved "<2–3 Sätze: was entwickelt wird und welche Annahmen du treffen wirst>"`
 
 **Bug**

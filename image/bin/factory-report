@@ -5,6 +5,7 @@
 #                   factory-report approved  "<Ergebnis der Prüfung>"
 #                   factory-report question  "<was du herausgefunden hast>" --question "<Frage mit Optionen>"
 #                   factory-report rejected  "<Grund>" --question "<was der Mensch tun muss>"
+#                   factory-report blocked   "<was fehlt>" --needs "PROJ-1,#12"   (Voraussetzung noch nicht gemergt: wartet und startet automatisch)
 # Phase "Bau":      factory-report architecture | implementing | verifying  "<was du tust>"
 #                   factory-report built     "<Zusammenfassung>" --pr <url> [--body-file <datei>]   (PR offen, Abnahme folgt)
 #                   factory-report question  "..." --question "..."
@@ -19,32 +20,37 @@ set -euo pipefail
 
 STAGE="${1:-}"; SUMMARY="${2:-}"
 shift 2 || true
-QUESTION=""; PR_URL=""; BODY_FILE=""
+QUESTION=""; PR_URL=""; BODY_FILE=""; NEEDS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --question) QUESTION="$2"; shift 2 ;;
     --pr) PR_URL="$2"; shift 2 ;;
     --body-file) BODY_FILE="$2"; shift 2 ;;
+    --needs) NEEDS="$2"; shift 2 ;;
     *) echo "Unbekannte Option: $1" >&2; exit 2 ;;
   esac
 done
 
 STEP=""; UNRESOLVED=false
 case "$STAGE" in
-  checking|approved|question|rejected|failed) STATUS="$STAGE" ;;
+  checking|approved|question|rejected|blocked|failed) STATUS="$STAGE" ;;
   built) STATUS="accepting" ;;
   accepted|review) STATUS="review" ;;
   unresolved) STATUS="review"; UNRESOLVED=true ;;
   rework) STATUS="working" ;;
   architecture|implementing|verifying|setup) STATUS="working"; STEP="$STAGE" ;;
   ready) STATUS="done" ;;
-  *) echo "Unbekannter Stand '$STAGE'. Erlaubt: checking approved question rejected architecture implementing verifying built accepted rework unresolved failed setup ready" >&2; exit 2 ;;
+  *) echo "Unbekannter Stand '$STAGE'. Erlaubt: checking approved question rejected blocked architecture implementing verifying built accepted rework unresolved failed setup ready" >&2; exit 2 ;;
 esac
 # In der Abnahme sind Zwischenschritte kein Statuswechsel: der Status bleibt "Abnahme"
 if [ "${PHASE:-build}" = "accept" ] && { [ "$STATUS" = "checking" ] || { [ "$STATUS" = "working" ] && [ "$STAGE" != "rework" ]; }; }; then
   STATUS="accepting"; STEP=""
 fi
 [ -n "$SUMMARY" ] || { echo "Zusammenfassung fehlt" >&2; exit 2; }
+if [ "$STAGE" = "blocked" ]; then
+  NEEDS=$(printf "%s" "$NEEDS" | tr '[:lower:]' '[:upper:]' | tr -d ' ')
+  printf "%s" "$NEEDS" | grep -Eq '^(PROJ-[0-9]+|#[0-9]+)(,(PROJ-[0-9]+|#[0-9]+))*$' || { echo "blocked braucht --needs, z. B. --needs \"PROJ-1\" oder --needs \"PROJ-1,#12\"" >&2; exit 2; }
+fi
 case "$STAGE" in question|rejected) [ -n "$QUESTION" ] || { echo "$STAGE braucht --question" >&2; exit 2; } ;; esac
 case "$STAGE" in built|accepted|review|unresolved) [ -n "$PR_URL" ] || { echo "$STAGE braucht --pr <url>" >&2; exit 2; } ;; esac
 { [ "$STAGE" = "rework" ] || [ "$STAGE" = "unresolved" ]; } && { [ -n "$BODY_FILE" ] && [ -f "$BODY_FILE" ] || { echo "rework braucht --body-file mit den Befunden" >&2; exit 2; }; }
@@ -72,6 +78,9 @@ case "$STAGE" in
   rejected)
     { echo "$MARK"; echo "### ⛔ So kann die Factory das nicht umsetzen"; echo; echo "$SUMMARY"; echo; echo "$QUESTION"; echo;
       echo "_Wenn du die Spec angepasst hast, schreib hier einen kurzen Kommentar. Dann prüft die Factory erneut._"; } | comment ;;
+  blocked)
+    { echo "$MARK"; echo "<!-- software-factory-needs: $NEEDS -->"; echo "### ⏳ Wartet auf ${NEEDS//,/, }"; echo; echo "$SUMMARY"; echo;
+      echo "_Die Factory prüft automatisch erneut, sobald der Pull Request dazu gemergt ist. Du musst nichts tun. Mit einem Kommentar hier stößt du die Prüfung sofort neu an._"; } | comment ;;
   built)
     { echo "$MARK"; echo "### 🔎 Pull Request erstellt, unabhängige Abnahme folgt: $PR_URL"; echo; echo "$SUMMARY"; } | comment ;;
   accepted|review)

@@ -15,6 +15,7 @@ label "factory"                "5319E7" "Die Software Factory soll dieses Issue 
 label "factory:new"            "D4C5F9" "Factory: Neu, noch nicht geprüft"
 label "factory:checking"       "BFD4F2" "Factory: prüft Spec bzw. Bug-Beschreibung"
 label "factory:question"       "FBCA04" "Factory: Rückfrage, braucht eine Antwort von dir"
+label "factory:blocked"        "C5DEF5" "Factory: wartet, bis eine Voraussetzung gemergt ist"
 label "factory:rejected"       "B60205" "Factory: so nicht baubar, Spec überarbeiten"
 label "factory:approved"       "8250DF" "Factory: freigegeben, wartet auf freien Platz"
 label "factory:working"        "F9A03F" "Factory: in Arbeit (Architektur, Umsetzung, Tests)"
