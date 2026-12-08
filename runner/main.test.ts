@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, lstat
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  appRepoName, buildPrompt, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
+  appRepoName, buildPrompt, limitReset, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
   requestedAppName, reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
@@ -284,4 +284,44 @@ test("Rückfrage in der Einrichtung lässt das Issue offen", async () => {
   const r = await finishRun("init", { "status.json": '{"status":"question"}', "claude.jsonl": result() });
   assert.equal(r.metric.status, "question");
   assert.equal(r.closed, false);
+});
+
+// ---------- Nutzungslimit ----------
+
+const NOW = Date.parse("2026-12-08T12:00:00Z"); // 13:00 in Berlin
+const MIN = 60_000;
+
+test("Limit-Meldung mit Unix-Zeit", () => {
+  assert.equal(limitReset("Claude AI usage limit reached|1796824800", NOW), 1796824800 * 1000 + 2 * MIN);
+});
+
+test("Limit-Meldung mit Uhrzeit und Zeitzone", () => {
+  // 15:00 Berlin = 14:00 UTC am selben Tag
+  assert.equal(limitReset("You've hit your limit · resets 3pm (Europe/Berlin)", NOW), Date.parse("2026-12-08T14:00:00Z") + 2 * MIN);
+  // 10am liegt schon zurück → morgen
+  assert.equal(limitReset("5-hour limit reached ∙ resets 10am (Europe/Berlin)", NOW), Date.parse("2026-12-09T09:00:00Z") + 2 * MIN);
+  // ohne Zeitzone gilt die Standard-Zeitzone
+  assert.equal(limitReset("usage limit reached, resets at 18:30", NOW), Date.parse("2026-12-08T17:30:00Z") + 2 * MIN);
+});
+
+test("Wöchentliches Limit mit Datum", () => {
+  assert.equal(limitReset("You've hit your weekly limit · resets Dec 10, 9am (UTC)", NOW), Date.parse("2026-12-10T09:00:00Z") + 2 * MIN);
+});
+
+test("Unbekanntes Format: nach 30 Minuten erneut versuchen", () => {
+  assert.equal(limitReset("Usage limit reached. Try again later.", NOW), NOW + 30 * MIN);
+});
+
+test("Andere Fehler sind kein Limit", () => {
+  assert.equal(limitReset("Failed to authenticate. API Error: 401 Invalid bearer token", NOW), null);
+  assert.equal(limitReset("npm ERR! code ERESOLVE", NOW), null);
+});
+
+test("Lauf am Limit wird pausiert statt als Fehlschlag gemeldet", async () => {
+  const r = await finishRun("build", { "status.json": '{"status":"working","step":"implementing"}', "claude.jsonl": result({ is_error: true, result: "Claude AI usage limit reached|4102444800" }) }, 1);
+  assert.equal(r.metric.status, "limit");
+  assert.ok(!r.failedComment.includes("ohne gültiges Ergebnis"));
+  assert.ok(r.failedComment.includes("automatisch weiter"));
+  const until = readFileSync(join(r.dir, "..", "..", "limit-until"), "utf8");
+  assert.ok(until.startsWith("2100-01-01"));
 });

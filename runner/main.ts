@@ -36,6 +36,8 @@ export type Config = {
   org?: { name: string; topic?: string };
   /** Steuer-Repo für neue Apps: Issues mit Label `new-app` legen ein Repo aus dem Template an und richten es ein. */
   hub?: { repo: string; template: string; visibility?: "private" | "public" };
+  /** Zeitzone für Uhrzeiten in Kommentaren (z. B. „weiter ab 15:00“). Standard: Europe/Berlin */
+  timeZone?: string;
 };
 
 type Comment = { author: { login: string } | null; body: string; createdAt: string };
@@ -165,7 +167,8 @@ export function redact(text: string): string {
 
 // ---------- Dauerhafter Zustand pro Issue (nur für den Runner) ----------
 
-type IssueState = { lostRetries?: number; target?: string };
+/** limitResume: Der letzte Lauf wurde wegen des Nutzungslimits angehalten und zählt beim Weitermachen nicht als verloren. */
+type IssueState = { lostRetries?: number; target?: string; limitResume?: boolean };
 const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.json`);
 function getState(cfg: Config, repo: string, n: number): IssueState {
   try { return JSON.parse(readFileSync(stateFile(cfg, repo, n), "utf8")); } catch { return {}; }
@@ -174,6 +177,68 @@ function setState(cfg: Config, repo: string, n: number, s: IssueState) {
   mkdirSync(join(cfg.dataDir, "state"), { recursive: true });
   writeFileSync(stateFile(cfg, repo, n), JSON.stringify(s));
 }
+
+// ---------- Nutzungslimit von Claude ----------
+// Endet ein Lauf am Nutzungslimit, pausiert die Factory alle neuen Läufe bis zum Reset
+// und setzt die betroffenen Issues danach automatisch fort (ohne Kommentar des Menschen).
+
+const LIMIT_PATTERN = /usage limit|limit reached|hit your (usage |session |weekly )?limit|out of (extra )?usage|usage_limit/i;
+const LIMIT_FALLBACK_MINUTES = 30;
+const LIMIT_BUFFER_MS = 2 * 60_000;
+
+/** Versatz einer Zeitzone zu UTC (ms) zum Zeitpunkt `at`. */
+function tzOffset(at: number, timeZone: string): number {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  }).formatToParts(new Date(at)).map((p) => [p.type, p.value]));
+  const asUtc = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second);
+  return asUtc - Math.floor(at / 1000) * 1000;
+}
+
+/** Erkennt eine Limit-Meldung von Claude Code und liefert den Zeitpunkt, ab dem es weitergehen kann (ms), sonst null.
+ *  Versteht „…limit reached|1767225600“ (Unix-Zeit) und „resets 3pm (Europe/Berlin)“ bzw. „resets at 15:30“. */
+export function limitReset(text: string, now: number, defaultTz = "Europe/Berlin"): number | null {
+  if (!LIMIT_PATTERN.test(text)) return null;
+  const epoch = text.match(/limit[^|\n]{0,40}\|\s*(\d{10})\b/i)?.[1];
+  if (epoch) return Math.max(now, Number(epoch) * 1000) + LIMIT_BUFFER_MS;
+  const m = text.match(/resets?\s+(?:on\s+)?(?:(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2}),?\s+)?(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([A-Za-z_]+\/[A-Za-z_\/]+|UTC)\))?/i);
+  if (m) {
+    const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    let hour = Number(m[3]) % 24;
+    const minute = Number(m[4] ?? 0);
+    if (m[5]) { hour = hour % 12 + (m[5].toLowerCase() === "pm" ? 12 : 0); }
+    const tz = m[6] ?? defaultTz;
+    try {
+      const local = new Date(now + tzOffset(now, tz));
+      const at = (y: number, mo: number, d: number) => { const g = Date.UTC(y, mo, d, hour, minute); return g - tzOffset(g, tz); };
+      if (m[1]) {
+        // Wöchentliches Limit mit Datum, z. B. „resets Dec 9, 3pm“
+        const mo = months.indexOf(m[1].toLowerCase());
+        for (const y of [local.getUTCFullYear(), local.getUTCFullYear() + 1]) {
+          const t = at(y, mo, Number(m[2]));
+          if (t > now) return t + LIMIT_BUFFER_MS;
+        }
+      } else {
+        // Heute zur genannten Uhrzeit; liegt das in der Vergangenheit, morgen
+        for (let day = 0; day <= 1; day++) {
+          const t = at(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() + day);
+          if (t > now) return t + LIMIT_BUFFER_MS;
+        }
+      }
+    } catch { /* unbekannte Zeitzone: Rückfall unten */ }
+  }
+  return now + LIMIT_FALLBACK_MINUTES * 60_000;
+}
+
+const limitFile = (cfg: Config) => join(cfg.dataDir, "limit-until");
+function pausedUntil(cfg: Config): number {
+  try { const t = Date.parse(readFileSync(limitFile(cfg), "utf8").trim()); return Number.isFinite(t) ? t : 0; } catch { return 0; }
+}
+function pauseUntil(cfg: Config, at: number) {
+  if (at > pausedUntil(cfg)) writeFileSync(limitFile(cfg), new Date(at).toISOString());
+}
+const clock = (cfg: Config, at: number) =>
+  new Intl.DateTimeFormat("de-DE", { timeZone: cfg.timeZone ?? "Europe/Berlin", weekday: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(at));
 
 // ---------- GitHub ----------
 
@@ -435,6 +500,8 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   chownSync(dir, CONTAINER_UID, CONTAINER_UID);
   for (const f of ["status.json", "verify.json", "verify.md"]) rmSync(join(dir, f), { force: true });
   writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra, target));
+  const st = getState(cfg, repo, issue.number);
+  if (st.limitResume) setState(cfg, repo, issue.number, { ...st, limitResume: false });
 
   if (phase === "check" && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}claimed`))) {
     await comment(repo, issue.number, "claimed",
@@ -523,14 +590,17 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   if (!problem && c.phase === "build" && status.status === "accepting") problem = await checkBuild(c.repo, c.issue, dir, status.pr);
   if (!problem && c.phase === "init" && status.status === "done") problem = await checkInit(c.target ?? "", dir);
   const ended = !problem;
-  const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : "failed";
+  const errTail = redact(readJobFile(join(dir, "claude.err"), 1500) ?? "");
+  // Nutzungslimit: kein Fehler, sondern Pause bis zum Reset (nicht bei Zeitüberschreitung o. Ä. durch den Runner)
+  const limitText = [typeof result.result === "string" ? result.result : "", tail.trim().split("\n").slice(-3).join("\n"), errTail].join("\n");
+  const resumeAt = !ended && !reason ? limitReset(limitText, Date.now(), cfg.timeZone) : null;
+  const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : resumeAt ? "limit" : "failed";
 
   log("job:finished", {
     repo: c.repo, issue: c.issue, phase: c.phase, exitCode: c.exitCode, status: metricStatus, problem,
     minutes: result.duration_ms ? Math.round(result.duration_ms / 60000) : null,
     turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null,
   });
-  const errTail = redact(readJobFile(join(dir, "claude.err"), 1500) ?? "");
   // Kurze Zusammenfassung des Laufs dauerhaft festhalten: Grundlage für den Verbesserungs-Lauf
   try {
     const runsDir = join(cfg.dataDir, "runs");
@@ -558,6 +628,14 @@ async function finish(cfg: Config, c: Container, reason?: string) {
       rmSync(jobDir(cfg, c.repo, c.issue), { recursive: true, force: true });
       log("hub:ready", { issue: c.issue, target: c.target });
     }
+  } else if (resumeAt) {
+    pauseUntil(cfg, resumeAt);
+    setState(cfg, c.repo, c.issue, { ...getState(cfg, c.repo, c.issue), lostRetries: 0, limitResume: true });
+    log("limit:paused", { repo: c.repo, issue: c.issue, phase: c.phase, until: new Date(resumeAt).toISOString() });
+    // Nur einmal kommentieren, auch wenn ein Versuch nach der Pause erneut am Limit scheitert
+    const issue = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "number,title,body,url,labels,comments"]));
+    if (lastFactoryMarker(issue)?.status !== "paused") await comment(c.repo, c.issue, `paused:${c.phase}`,
+      `### ⏸️ Nutzungslimit von Claude erreicht\n\nDie Factory pausiert und macht **automatisch weiter ab ca. ${clock(cfg, resumeAt)}**. Bisherige Commits auf dem Branch bleiben erhalten.\n\n_Du musst nichts tun._`);
   } else {
     let detail = typeof result.result === "string" ? result.result.slice(-1500) : "";
     if (!detail) detail = errTail.slice(-800);
@@ -749,6 +827,7 @@ async function maybeImprove(cfg: Config, freeSlots: number) {
 /** Ein Lauf ging verloren (z. B. Server-Neustart): einmal automatisch neu starten, danach entscheidet der Mensch. */
 async function lostJob(cfg: Config, repo: string, issue: Issue): Promise<boolean> {
   const s = getState(cfg, repo, issue.number);
+  if (s.limitResume) { setState(cfg, repo, issue.number, { ...s, limitResume: false }); return true; }
   if ((s.lostRetries ?? 0) < 1) { setState(cfg, repo, issue.number, { ...s, lostRetries: (s.lostRetries ?? 0) + 1 }); return true; }
   await setStage(repo, issue, "failed");
   await syncBoard(cfg, issue.url, "failed");
@@ -961,6 +1040,8 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
   await syncPreviews(cfg, repo, issues).catch((e) => log("preview:error", { repo, error: String(e) }));
 }
 
+let limitLogged = false;
+
 async function tick(cfg: Config) {
   let containers = await listContainers();
 
@@ -982,6 +1063,12 @@ async function tick(cfg: Config) {
   containers = (await listContainers()).filter((c) => c.running);
   const improving = await improveRunning(cfg);
   const slots = { free: cfg.maxParallel - containers.length - (improving ? 1 : 0) };
+  // Während der Limit-Pause startet nichts Neues; Status, Board und Vorschauen laufen weiter
+  const paused = pausedUntil(cfg);
+  if (paused > Date.now()) {
+    slots.free = 0;
+    if (!limitLogged) { log("limit:waiting", { until: new Date(paused).toISOString() }); limitLogged = true; }
+  } else if (limitLogged) { log("limit:resumed", {}); limitLogged = false; }
 
   // Neue Apps aus dem Steuer-Repo zuerst: sie sind meist schnell erledigt und schalten weitere Arbeit frei
   if (cfg.hub) {

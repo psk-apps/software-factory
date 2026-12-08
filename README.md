@@ -113,6 +113,7 @@ Die Factory liest `.factory/setup.json` im Ziel-Repo:
 Die Factory startet die **unveränderte, offizielle Claude Code CLI** auf deinem eigenen Server. Angemeldet wird mit deinem eigenen Abo über `claude setup-token`, den Weg, den Anthropic für Skripte und CI dokumentiert ([Authentication](https://code.claude.com/docs/en/authentication)). Das Repo speichert oder teilt keine fremden Logins.
 
 - Abo-Limits gelten für die Factory und deine normale Claude-Nutzung zusammen. Starte mit `maxParallel: 1–2`.
+- Erreicht ein Lauf das Nutzungslimit, pausiert die Factory: Sie kommentiert im Issue, ab wann es weitergeht, startet bis dahin nichts Neues und setzt den Lauf nach dem Reset automatisch fort. Kein Kommentar von dir nötig. Die Uhrzeit im Kommentar folgt `timeZone` in der Config (Standard `Europe/Berlin`).
 - Für Teams oder wenn du die Factory als Dienst für andere betreibst: `ANTHROPIC_API_KEY` verwenden ([Legal and Compliance](https://code.claude.com/docs/en/legal-and-compliance)).
 - Stand: November 2026. Anthropic kann die Regeln ändern, prüf die verlinkte Doku.
 
