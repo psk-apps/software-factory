@@ -633,6 +633,9 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     // Das Ziel-Repo einer Einrichtung muss für Wiederaufnahmen erhalten bleiben
     setState(cfg, c.repo, c.issue, c.target ? { target: c.target } : {});
     if (c.phase === "init" && status.status === "done") {
+      // Spalte „Fertig“ auf dem Board setzen, bevor das Issue geschlossen wird (geschlossene Issues gleicht der Runner nicht mehr ab)
+      const url = await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "url", "--jq", ".url"]).then((u) => u.trim()).catch(() => "");
+      if (url) await syncBoard(cfg, url, "done");
       await gh(["issue", "close", String(c.issue), "-R", c.repo, "--reason", "completed"]).catch((e) => log("hub:close-error", { error: String(e) }));
       rmSync(jobDir(cfg, c.repo, c.issue), { recursive: true, force: true });
       log("hub:ready", { issue: c.issue, target: c.target });
