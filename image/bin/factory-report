@@ -9,6 +9,11 @@
 # Phase "Bau":      factory-report architecture | implementing | verifying  "<was du tust>"
 #                   factory-report built     "<Zusammenfassung>" --pr <url> [--body-file <datei>]   (PR offen, Abnahme folgt)
 #                   factory-report question  "..." --question "..."
+# Phase "Spec" (Interview im Issue): factory-report specifying "<was du tust>"
+#                   factory-report question  "<was klar ist>" --question "<bis zu 3 Fragen mit Vorschlag>"
+#                   factory-report draft     "<Kurzfassung>" --body-file <spec.md>     (Entwurf zur Freigabe)
+#                   factory-report spec-ready "<Kurzfassung>" --spec features/<ordner>/spec.md   (Spec liegt auf main)
+#                   factory-report bug       "<warum es ein Fehlerbericht ist>"         (kein Feature, weiter mit Prüfung)
 # Phase "Einrichtung" (neue App): factory-report setup "<was du tust>"
 #                   factory-report ready "<Zusammenfassung: Stack, erste Features>"
 #                   factory-report question "..." --question "..."
@@ -20,13 +25,14 @@ set -euo pipefail
 
 STAGE="${1:-}"; SUMMARY="${2:-}"
 shift 2 || true
-QUESTION=""; PR_URL=""; BODY_FILE=""; NEEDS=""
+QUESTION=""; PR_URL=""; BODY_FILE=""; NEEDS=""; SPEC=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --question) QUESTION="$2"; shift 2 ;;
     --pr) PR_URL="$2"; shift 2 ;;
     --body-file) BODY_FILE="$2"; shift 2 ;;
     --needs) NEEDS="$2"; shift 2 ;;
+    --spec) SPEC="$2"; shift 2 ;;
     *) echo "Unbekannte Option: $1" >&2; exit 2 ;;
   esac
 done
@@ -40,7 +46,10 @@ case "$STAGE" in
   rework) STATUS="working" ;;
   architecture|implementing|verifying|setup) STATUS="working"; STEP="$STAGE" ;;
   ready) STATUS="done" ;;
-  *) echo "Unbekannter Stand '$STAGE'. Erlaubt: checking approved question rejected blocked architecture implementing verifying built accepted rework unresolved failed setup ready" >&2; exit 2 ;;
+  specifying) STATUS="checking" ;;
+  draft) STATUS="question" ;;
+  spec-ready|bug) STATUS="new" ;;
+  *) echo "Unbekannter Stand '$STAGE'. Erlaubt: checking approved question rejected blocked architecture implementing verifying built accepted rework unresolved failed setup ready specifying draft spec-ready bug" >&2; exit 2 ;;
 esac
 # In der Abnahme sind Zwischenschritte kein Statuswechsel: der Status bleibt "Abnahme"
 if [ "${PHASE:-build}" = "accept" ] && { [ "$STATUS" = "checking" ] || { [ "$STATUS" = "working" ] && [ "$STAGE" != "rework" ]; }; }; then
@@ -50,6 +59,10 @@ fi
 if [ "$STAGE" = "blocked" ]; then
   NEEDS=$(printf "%s" "$NEEDS" | tr '[:lower:]' '[:upper:]' | tr -d ' ')
   printf "%s" "$NEEDS" | grep -Eq '^(PROJ-[0-9]+|#[0-9]+)(,(PROJ-[0-9]+|#[0-9]+))*$' || { echo "blocked braucht --needs, z. B. --needs \"PROJ-1\" oder --needs \"PROJ-1,#12\"" >&2; exit 2; }
+fi
+if [ "$STAGE" = "draft" ]; then [ -n "$BODY_FILE" ] && [ -f "$BODY_FILE" ] || { echo "draft braucht --body-file mit dem Spec-Entwurf" >&2; exit 2; }; fi
+if [ "$STAGE" = "spec-ready" ]; then
+  printf "%s" "$SPEC" | grep -Eq '^features/[A-Za-z0-9._-]+/spec\.md$' || { echo "spec-ready braucht --spec features/<ordner>/spec.md" >&2; exit 2; }
 fi
 case "$STAGE" in question|rejected) [ -n "$QUESTION" ] || { echo "$STAGE braucht --question" >&2; exit 2; } ;; esac
 case "$STAGE" in built|accepted|review|unresolved) [ -n "$PR_URL" ] || { echo "$STAGE braucht --pr <url>" >&2; exit 2; } ;; esac
@@ -78,6 +91,17 @@ case "$STAGE" in
   rejected)
     { echo "$MARK"; echo "### ⛔ So kann die Factory das nicht umsetzen"; echo; echo "$SUMMARY"; echo; echo "$QUESTION"; echo;
       echo "_Wenn du die Spec angepasst hast, schreib hier einen kurzen Kommentar. Dann prüft die Factory erneut._"; } | comment ;;
+  draft)
+    cp "$BODY_FILE" /work/spec-draft.md 2>/dev/null || true
+    { echo "$MARK"; echo "### 📝 Spec-Entwurf zur Freigabe"; echo; echo "$SUMMARY"; echo;
+      echo "<details><summary>Komplette Spec anzeigen</summary>"; echo; cat "$BODY_FILE"; echo; echo "</details>"; echo;
+      echo "_Passt alles? Antworte \`passt\`, dann legt die Factory die Spec an und baut. Sonst schreib einfach, was du ändern willst._"; } | comment ;;
+  spec-ready)
+    { echo "<!-- software-factory:new:spec -->"; echo "### 📄 Spec angelegt"; echo; echo "Spec: $SPEC"; echo; echo "$SUMMARY"; echo;
+      echo "_Die Factory prüft die Spec jetzt und baut danach._"; } | comment ;;
+  bug)
+    { echo "<!-- software-factory:new:spec -->"; echo "<!-- software-factory-bug -->"; echo "### 🐞 Fehlerbericht erkannt"; echo; echo "$SUMMARY"; echo;
+      echo "_Dafür braucht es keine Spec. Die Factory prüft jetzt, ob der Fehler klar beschrieben ist._"; } | comment ;;
   blocked)
     { echo "$MARK"; echo "<!-- software-factory-needs: $NEEDS -->"; echo "### ⏳ Wartet auf ${NEEDS//,/, }"; echo; echo "$SUMMARY"; echo;
       echo "_Die Factory prüft automatisch erneut, sobald der Pull Request dazu gemergt ist. Du musst nichts tun. Mit einem Kommentar hier stößt du die Prüfung sofort neu an._"; } | comment ;;

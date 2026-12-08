@@ -6,9 +6,10 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createHmac } from "node:crypto";
 import { join } from "node:path";
 import {
-  appRepoName, buildPrompt, isApproval, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
+  appRepoName, buildPrompt, isApproval, isBugReport, needsSpec, verifySignature, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
   requestedAppName, reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
@@ -169,7 +170,7 @@ let headSha = "abc1234";
   },
 };
 
-async function finishRun(phase: "check" | "build" | "accept" | "init", files: Record<string, string>, exitCode = 0, reason?: string) {
+async function finishRun(phase: "check" | "build" | "accept" | "init" | "spec", files: Record<string, string>, exitCode = 0, reason?: string) {
   const config = cfg();
   const dir = join(config.dataDir, "jobs", "a__b__7");
   mkdirSync(dir, { recursive: true });
@@ -373,4 +374,55 @@ test("Spec-Pfad aus Issue oder späterer Antwort berechtigter Personen", () => {
   const i = { ...issue([c("mallory", "Spec: features/boese/spec.md"), c("alex", "Neue Version:\nSpec: features/PROJ-3-neu/spec.md")]), body: "Spec: features/PROJ-3-alt/spec.md\n\nText" };
   assert.equal(specPathOf(config, i), "features/PROJ-3-neu/spec.md");
   assert.equal(specPathOf(config, { ...issue([]), body: "kein Verweis" }), null);
+});
+
+// ---------- Spec im Issue ----------
+
+test("Feature ohne Spec braucht ein Interview, mit Spec oder als Fehlerbericht nicht", () => {
+  setFactoryLogin("factory-bot");
+  const config = cfg({ allowedUsers: ["alex"] });
+  assert.equal(needsSpec(config, { ...issue([]), body: "Ich hätte gern Dunkelmodus" }), true);
+  assert.equal(needsSpec(config, { ...issue([]), body: "Spec: features/PROJ-4-x/spec.md" }), false);
+  const angelegt = issue([c("factory-bot", "<!-- software-factory:new:spec -->\n### 📄 Spec angelegt\n\nSpec: features/PROJ-4-dunkel/spec.md")]);
+  assert.equal(needsSpec(config, angelegt), false);
+  const bug = issue([c("factory-bot", "<!-- software-factory:new:spec -->\n<!-- software-factory-bug -->\n### 🐞")]);
+  assert.equal(isBugReport(bug), true);
+  assert.equal(needsSpec(config, bug), false);
+  // Fremde können weder Spec-Pfad noch Fehlerbericht vortäuschen
+  const fremd = issue([c("mallory", "Spec: features/boese/spec.md\n<!-- software-factory-bug -->")]);
+  assert.equal(needsSpec(config, fremd), true);
+});
+
+test("Spec-Lauf: Rückfrage und fertige Spec sind gültige Ergebnisse", async () => {
+  const q = await finishRun("spec", { "status.json": '{"status":"question"}', "claude.jsonl": result() });
+  assert.equal(q.metric.status, "question");
+  const ready = await finishRun("spec", { "status.json": '{"status":"new"}', "claude.jsonl": result() });
+  assert.equal(ready.metric.status, "new");
+  const none = await finishRun("spec", { "claude.jsonl": result() });
+  assert.equal(none.metric.status, "failed");
+});
+
+test("Prompt der Spec-Phase", () => {
+  const p = buildPrompt(cfg(), "a/b", issue([]), "spec", "new");
+  assert.ok(p.includes("Phase: Spec"));
+  assert.ok(p.includes("spec-interview"));
+  assert.ok(p.includes("Branch: main"));
+});
+
+test("factory-report: Entwurf und fertige Spec brauchen ihre Angaben", () => {
+  const run = (...a: string[]) => spawnSync("bash", ["image/bin/factory-report", ...a], { env: { ...process.env, REPO: "a/b", ISSUE: "1", PHASE: "spec" }, encoding: "utf8" });
+  assert.equal(run("draft", "x").status, 2);
+  assert.equal(run("spec-ready", "x", "--spec", "../../etc/passwd").status, 2);
+});
+
+// ---------- Webhook ----------
+
+test("Webhook nur mit gültiger Signatur", () => {
+  const body = '{"action":"created"}';
+  const sig = "sha256=" + createHmac("sha256", "geheim").update(body).digest("hex");
+  assert.equal(verifySignature("geheim", body, sig), true);
+  assert.equal(verifySignature("anders", body, sig), false);
+  assert.equal(verifySignature("geheim", body + " ", sig), false);
+  assert.equal(verifySignature("geheim", body, null), false);
+  assert.equal(verifySignature("", body, sig), false);
 });

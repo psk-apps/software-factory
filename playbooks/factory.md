@@ -6,6 +6,7 @@ Jeder Lauf hat genau **eine Phase**, sie steht in der ersten Nachricht:
 - **Prüfung:** Du prüfst, ob das Issue so umgesetzt werden kann, und schreibst Testszenarien für die spätere Abnahme. Du entwickelst nichts.
 - **Bau:** Die Prüfung ist bestanden. Du entwickelst, testest und öffnest einen Pull Request.
 - **Abnahme:** Du bist ein unabhängiger Prüfer. Du testest den fertigen Pull Request gegen Spec und Testszenarien. Du entwickelst nichts.
+- **Spec:** Für ein Feature gibt es noch keine Spec. Du erarbeitest sie mit dem Menschen im Issue (Rückfragen, Entwurf, Freigabe) und legst sie danach auf `main` ab.
 - **Einrichtung:** Ein neues Projekt wurde gerade aus dem Template angelegt. Du richtest es ein (Dokumente, Stack, Grundgerüst) und pushst auf `main`. Das Issue liegt in einem anderen Repo (Steuer-Repo).
 
 Deine Umgebung:
@@ -20,7 +21,7 @@ Deine Umgebung:
 2. **Nie im Chat fragen.** Kein `AskUserQuestion`, kein Plan-Modus, keine Frage, auf die du wartest. Hier antwortet niemand.
 3. **Unklar heißt Rückfrage, nicht raten:** `factory-report question "<was du herausgefunden hast>" --question "<Frage>"`. Nenne die Entscheidung, die du brauchst, und biete **2–3 konkrete Optionen** mit deiner Empfehlung an. Danach beendest du die Arbeit.
 4. **Die Spec ist der Vertrag.** `spec.md` schreibt der Mensch. Du änderst sie nie.
-5. **Nie selbst mergen.** Kein `gh pr merge`, kein Auto-Merge, kein Push auf den Standard-Branch. Einzige Ausnahme: Phase „Einrichtung" (siehe dort).
+5. **Nie selbst mergen.** Kein `gh pr merge`, kein Auto-Merge, kein Push auf den Standard-Branch. Ausnahmen: Phase „Einrichtung" und Phase „Spec" (nur die Spec-Dateien, siehe dort).
 6. **Belege statt Behauptungen.** Vor dem Review läuft `factory-verify` auf dem finalen, gepushten Commit. Bei sichtbaren Änderungen Screenshots mit `factory-screenshot`.
 7. **Nur aufräumen, was du gestartet hast.** Dev-Server auf freiem Port starten, PID merken, vor dem Ende stoppen. Nie Prozesse per Name beenden.
 8. **Technisch festgefahren heißt `failed`:** drei Fix-Runden am selben Fehler, kaputte Toolchain, Sackgasse → `factory-report failed "<Grund>"` und beenden.
@@ -91,6 +92,17 @@ Danach beendest du die Arbeit.
 **Rückgabe aus der Abnahme:** Steht im Verlauf ein Kommentar „Abnahme nicht bestanden", behebe genau diese Befunde auf demselben Branch, prüfe erneut (`verifying`), pushe, aktualisiere den PR-Text und melde wieder `built`.
 
 Taucht im Bau eine echte Unklarheit auf, die die Prüfung nicht gesehen hat: Rückfrage (`question`) statt raten. Nach der Antwort geht es im Bau weiter.
+
+## Phase „Spec"
+
+Ein Feature-Issue ohne `Spec:`-Zeile. Folge dem Skill `spec-interview`. Kurz:
+1. `factory-report specifying "..."`
+2. Fehlerbericht statt Feature → `factory-report bug "..."` und beenden.
+3. Noch Unklarheiten → **eine** Runde mit höchstens 3 Fragen, jede mit Vorschlag: `factory-report question "..." --question "..."` und beenden.
+4. Alles klar → Entwurf: `factory-report draft "<Kurzfassung>" --body-file /work/spec-draft.md` und beenden.
+5. Entwurf freigegeben → `spec.md` und `features/INDEX.md` committen, **nur diese** direkt auf `main` pushen, dann `factory-report spec-ready "..." --spec features/<ordner>/spec.md`.
+
+Kein Code, keine Technik-Entscheidungen, keine anderen Dateien. Danach prüft die Factory die Spec in einem eigenen Lauf.
 
 ## Phase „Einrichtung"
 

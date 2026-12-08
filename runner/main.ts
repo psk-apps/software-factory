@@ -8,6 +8,7 @@ import {
   rmSync, statSync, writeFileSync, writeSync, chownSync,
 } from "node:fs";
 import { join } from "node:path";
+import { createHmac, timingSafeEqual } from "node:crypto";
 
 export type Config = {
   repos: string[];
@@ -40,14 +41,16 @@ export type Config = {
   timeZone?: string;
   /** Wie die Factory auf deine Freigabe (`/merge` im Issue) mergt. Standard: squash */
   mergeMethod?: "squash" | "merge" | "rebase";
+  /** GitHub-Webhook: weckt den Runner sofort bei neuen Issues und Kommentaren (Abfrage bleibt als Rückfall). */
+  webhook?: { secret: string; port?: number; host?: string; path?: string };
 };
 
-type Comment = { author: { login: string } | null; body: string; createdAt: string };
+type Comment = { author: { login: string } | null; body: string; createdAt: string; url?: string };
 type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[]; comments: Comment[]; author?: { login: string } | null };
 /** repo = Repo des Issues; target = Repo, in dem gearbeitet wird, falls abweichend (Einrichtung einer neuen App) */
 type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number; target?: string };
 /** init = Einrichtung einer neuen App (Issue im Steuer-Repo, Arbeit im neuen Repo) */
-type Phase = "check" | "build" | "accept" | "init";
+type Phase = "check" | "build" | "accept" | "init" | "spec";
 type Mode = "new" | "answer" | "change-request" | "retry" | "rework" | "unblocked" | "conflict";
 
 const CONFIG_PATH = process.env.FACTORY_CONFIG ?? "/etc/software-factory/config.json";
@@ -465,15 +468,17 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     ? `Phase **Prüfung**: Prüfe nur, entwickle nichts. Beginne mit \`factory-report checking "..."\` und ende mit approved (vorher Testszenarien nach /scenarios/scenarios.md), question, blocked oder rejected.`
     : phase === "build"
       ? `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Beginne mit \`factory-report architecture "..."\` (bei Änderungswunsch, Konflikt oder Rückgabe aus der Abnahme direkt mit implementing bzw. verifying). Ende mit built.`
+      : phase === "spec"
+        ? `Phase **Spec**: Erarbeite die Spec im Issue mit dem Skill \`spec-interview\`. Beginne mit \`factory-report specifying "..."\` und ende mit question (Rückfragen), draft (Entwurf zur Freigabe), spec-ready (Spec auf main), bug (kein Feature) oder failed.`
       : phase === "init"
         ? `Phase **Einrichtung**: Richte das neue Projekt ${target ?? ""} mit dem Skill \`setup\` ein. Beginne mit \`factory-report setup "..."\` und ende mit ready, question oder failed.`
         : `Phase **Abnahme**: Du bist der unabhängige Prüfer für den PR ${prUrl ?? ""}. Ende mit accepted, rework oder (nur in der letzten Runde) unresolved.`;
-  const phaseName: Record<Phase, string> = { check: "Prüfung", build: "Bau", accept: "Abnahme", init: "Einrichtung" };
+  const phaseName: Record<Phase, string> = { check: "Prüfung", build: "Bau", accept: "Abnahme", init: "Einrichtung", spec: "Spec" };
   return [
     `# Auftrag`,
     ...(phase === "init"
       ? [`- Neues Repo: ${target} (liegt unter /work/repo, Branch main)`, `- Auftrag im Steuer-Repo: ${repo}, Issue #${issue.number} (${issue.url})`]
-      : [`- Repo: ${repo}`, `- Issue: #${issue.number} (${issue.url})`, `- Branch: factory/${issue.number}`]),
+      : [`- Repo: ${repo}`, `- Issue: #${issue.number} (${issue.url})`, `- Branch: ${phase === "spec" ? "main (nur die Spec-Dateien)" : `factory/${issue.number}`}`]),
     `- Workflow: ${cfg.workflow} (Beschreibung: /factory/workflows/${cfg.workflow}/workflow.md)`,
     `- Phase: ${phaseName[phase]}`,
     `- Modus: ${modeText[mode]}`,
@@ -512,11 +517,11 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   const st = getState(cfg, repo, issue.number);
   if (st.limitResume) setState(cfg, repo, issue.number, { ...st, limitResume: false });
 
-  if (phase === "check" && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}claimed`))) {
+  if ((phase === "check" || phase === "spec") && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}claimed`))) {
     await comment(repo, issue.number, "claimed",
       `🏭 Die Factory hat das Issue übernommen und prüft es jetzt. Den Fortschritt siehst du am Status (Label bzw. Board).`);
   }
-  const status = phase === "check" ? "checking" : phase === "accept" ? "accepting" : "working";
+  const status = phase === "check" || phase === "spec" ? "checking" : phase === "accept" ? "accepting" : "working";
   // Testszenarien liegen außerhalb des Repos: Prüfung schreibt sie, Abnahme liest sie, der Bau sieht sie nie
   const scen = scenarioDir(cfg, repo, issue.number);
   mkdirSync(scen, { recursive: true });
@@ -534,7 +539,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     "run", "-d", "--name", name,
     "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`,
     ...agentLimits(cfg),
-    "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=${target ? "main" : `factory/${issue.number}`}`,
+    "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=${target || phase === "spec" ? "main" : `factory/${issue.number}`}`,
     "-e", `MODEL=${cfg.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`, ...targetEnv,
     "-e", "GH_TOKEN", "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     "-v", `${dir}:/work`, ...scenarioMount,
@@ -592,6 +597,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     build: ["accepting", "question", "failed"],
     accept: ["review", "working", "question", "failed"], // working = Rückgabe an die Entwicklung
     init: ["done", "question", "failed"],
+    spec: ["question", "new", "failed"], // new = Spec liegt auf main (oder Fehlerbericht), weiter mit der Prüfung
   };
   let problem = reason ?? null;
   if (!problem && !(status.status && endStates[c.phase].includes(status.status))) problem = "Der Lauf hat kein Ergebnis gemeldet.";
@@ -940,6 +946,7 @@ async function tickHub(cfg: Config, containers: Container[], slots: { free: numb
       }
       continue;
     }
+    await acknowledge(cfg, hub, issue);
     if (!stageOf(issue)) await setStage(hub, issue, "new");
     const current = stageOf(issue)!;
     await syncBoard(cfg, issue.url, current);
@@ -1045,7 +1052,8 @@ async function dependencyMerged(repo: string, dep: string): Promise<boolean> {
 
 /** Pfad der Spec aus dem Issue: letzte Zeile `Spec: <pfad>` im Text oder in Kommentaren berechtigter Personen. */
 export function specPathOf(cfg: Config, issue: Issue): string | null {
-  const texts = [issue.body ?? "", ...issue.comments.filter((c) => !isFactoryComment(c) && isTrusted(cfg, loginOf(c))).map((c) => c.body)];
+  // Text des Issues, Antworten berechtigter Personen und die Meldung „Spec angelegt“ der Factory
+  const texts = [issue.body ?? "", ...issue.comments.filter((c) => isFactoryComment(c) || isTrusted(cfg, loginOf(c))).map((c) => c.body)];
   let path: string | null = null;
   for (const t of texts) for (const m of t.matchAll(/^\s*Spec:\s*(\S+\.md)\s*$/gm)) path = m[1];
   return path;
@@ -1071,6 +1079,11 @@ async function openDependencies(cfg: Config, repo: string, issue: Issue): Promis
   for (const dep of specDependencies(spec, own)) if (!(await dependencyMerged(repo, dep))) open.push(dep);
   return open;
 }
+
+/** Hat die Factory festgestellt, dass das Issue ein Fehlerbericht ist (kein Feature, braucht keine Spec)? */
+export const isBugReport = (issue: Issue) => issue.comments.some((c) => isFactoryComment(c) && c.body.includes("<!-- software-factory-bug -->"));
+/** Braucht das Issue zuerst eine Spec (Interview im Issue)? */
+export const needsSpec = (cfg: Config, issue: Issue) => !specPathOf(cfg, issue) && !isBugReport(issue);
 
 const depChecked = new Map<string, number>();
 
@@ -1153,8 +1166,10 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     let conflictHead: string | null = null;
     const marker = lastFactoryMarker(issue);
     const answered = humanCommentsSinceFactory(cfg, issue).length > 0;
-    if (current === "new") phase = "check";
-    else if (current === "checking") { phase = "check"; mode = "retry"; lost = true; }          // Prüf-Job verloren
+    // Feature ohne Spec: zuerst Interview im Issue (Phase spec), sonst Prüfung
+    const first: Phase = needsSpec(cfg, issue) ? "spec" : "check";
+    if (current === "new") phase = first;
+    else if (current === "checking") { phase = first; mode = "retry"; lost = true; }          // Prüf- bzw. Spec-Lauf verloren
     else if (current === "approved") phase = "build";
     else if (current === "working") {
       phase = "build";
@@ -1164,7 +1179,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     }
     else if (current === "accepting") { phase = "accept"; prUrl = (await findPr(repo, issue.number, "open"))?.url; }
     else if (answered && current === "question") { phase = (marker?.phase as Phase) ?? "check"; mode = "answer"; }
-    else if (answered && current === "rejected") { phase = "check"; mode = "answer"; }
+    else if (answered && current === "rejected") { phase = first; mode = "answer"; }
     else if (current === "blocked" && answered) { phase = "check"; mode = "answer"; }         // Mensch meldet sich: neu prüfen
     else if (current === "blocked" && unblocked.has(issue.number)) { phase = "check"; mode = "unblocked"; }
     else if (answered && current === "failed") { phase = (marker?.phase as Phase) ?? "build"; mode = "retry"; }
@@ -1188,6 +1203,8 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       }
     }
     if (!phase) continue;
+    // Sofort sichtbar machen, dass das Issue bzw. die Antwort angekommen ist (auch wenn gerade kein Platz frei ist)
+    if (mode === "new" || answered) await acknowledge(cfg, repo, issue);
     // Vor dem Bau: Steht in der Spec unter „Abhängigkeiten“ ein Feature, das noch nicht gemergt ist, wird gewartet
     if (phase === "build" && current === "approved") {
       const open = await openDependencies(cfg, repo, issue);
@@ -1216,7 +1233,11 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       await launch(cfg, repo, issue, "accept", mode, prUrl,
         `Abnahme-Runde: ${reworks + 1}${last ? " (letzte Runde: keine Rückgabe mehr. Bestanden → accepted, sonst unresolved)" : ""}`);
     } else {
-      await launch(cfg, repo, issue, phase, mode, prUrl);
+      // Spec-Interview: ausdrücklich sagen, ob der Entwurf freigegeben wurde
+      const humans = humanCommentsSinceFactory(cfg, issue);
+      const approvedDraft = phase === "spec" && marker?.status === "question" && humans.length > 0 && isApproval(humans[humans.length - 1].body);
+      await launch(cfg, repo, issue, phase, mode, prUrl,
+        approvedDraft ? "Der Mensch hat den letzten Spec-Entwurf freigegeben. Lege die Spec genau so an, pushe sie auf main und melde spec-ready." : undefined);
     }
     slots.free--;
   }
@@ -1272,6 +1293,73 @@ async function tick(cfg: Config) {
   await maybeImprove(cfg, slots.free).catch((e) => log("improve:error", { error: String(e) }));
 }
 
+// ---------- Webhook: sofort reagieren statt auf die nächste Abfrage zu warten ----------
+// GitHub schickt bei Issues, Kommentaren und PRs eine Nachricht. Der Runner prüft nur die Signatur und
+// startet daraufhin sofort einen Durchlauf. Den Inhalt der Nachricht nutzt er nicht (keine neue Angriffsfläche).
+
+const WAKE_EVENTS = new Set(["issues", "issue_comment", "pull_request", "pull_request_review", "push"]);
+let wakeResolve: (() => void) | null = null;
+let wakePending = false;
+
+function wake() {
+  if (wakeResolve) { const r = wakeResolve; wakeResolve = null; r(); }
+  else wakePending = true;
+}
+
+/** Schläft bis zur nächsten Abfrage oder bis ein Webhook eintrifft. */
+async function sleepOrWake(ms: number) {
+  if (wakePending) { wakePending = false; await Bun.sleep(1000); return; }
+  const woke = await Promise.race([Bun.sleep(ms).then(() => false), new Promise<boolean>((r) => { wakeResolve = () => r(true); })]);
+  wakeResolve = null;
+  if (woke) await Bun.sleep(1000); // kurz sammeln: mehrere Ereignisse eines Klicks in einem Durchlauf
+}
+
+/** Prüft die Signatur von GitHub (Header X-Hub-Signature-256). */
+export function verifySignature(secret: string, body: string, header: string | null): boolean {
+  if (!secret || !header?.startsWith("sha256=")) return false;
+  const expected = Buffer.from("sha256=" + createHmac("sha256", secret).update(body).digest("hex"));
+  const got = Buffer.from(header);
+  return expected.length === got.length && timingSafeEqual(expected, got);
+}
+
+function startWebhook(cfg: Config) {
+  const wh = cfg.webhook;
+  if (!wh?.secret) return;
+  const path = wh.path ?? "/github";
+  Bun.serve({
+    hostname: wh.host ?? "127.0.0.1", port: wh.port ?? 8787,
+    async fetch(req) {
+      const url = new URL(req.url);
+      if (req.method !== "POST" || url.pathname !== path) return new Response("not found", { status: 404 });
+      const body = await req.text();
+      if (body.length > 5_000_000 || !verifySignature(wh.secret, body, req.headers.get("x-hub-signature-256"))) {
+        return new Response("invalid signature", { status: 401 });
+      }
+      const event = req.headers.get("x-github-event") ?? "";
+      if (WAKE_EVENTS.has(event)) wake();
+      return new Response("ok", { status: 202 });
+    },
+  });
+  log("webhook:listening", { host: wh.host ?? "127.0.0.1", port: wh.port ?? 8787, path });
+}
+
+// ---------- Eingangsbestätigung ----------
+// Sobald die Factory einen Kommentar oder ein neues Issue übernimmt, reagiert sie mit 👀. So sieht man sofort,
+// dass es angekommen ist, auch wenn die eigentliche Antwort des Agenten noch etwas dauert.
+
+const acknowledged = new Set<string>();
+async function acknowledge(cfg: Config, repo: string, issue: Issue) {
+  const humans = humanCommentsSinceFactory(cfg, issue);
+  const last = humans[humans.length - 1];
+  const id = last?.url?.match(/#issuecomment-(\d+)/)?.[1];
+  const key = id ? `${repo}#c${id}` : `${repo}#${issue.number}`;
+  if (acknowledged.has(key)) return;
+  if (!id && issue.comments.some(isFactoryComment)) { acknowledged.add(key); return; } // Issue wurde schon früher übernommen
+  const endpoint = id ? `repos/${repo}/issues/comments/${id}/reactions` : `repos/${repo}/issues/${issue.number}/reactions`;
+  await gh(["api", "-X", "POST", endpoint, "-f", "content=eyes"]).catch((e) => log("ack:error", { repo, issue: issue.number, error: String(e) }));
+  acknowledged.add(key);
+}
+
 async function main() {
   const once = process.argv.includes("--once");
   let cfg = loadConfig();
@@ -1291,7 +1379,9 @@ async function main() {
     containerUid: CONTAINER_UID, repos: cfg.repos, maxParallel: cfg.maxParallel, model: cfg.model, workflow: cfg.workflow,
     ...(cfg.org ? { org: cfg.org.name, topic: cfg.org.topic ?? DEFAULT_TOPIC } : {}),
     ...(cfg.hub ? { hub: cfg.hub.repo, template: cfg.hub.template } : {}),
+    webhook: cfg.webhook?.secret ? "an" : "aus",
   });
+  startWebhook(cfg);
   while (true) {
     try {
       cfg = loadConfig();
@@ -1300,7 +1390,7 @@ async function main() {
       log("tick:error", { error: String(e) });
     }
     if (once) break;
-    await Bun.sleep(cfg.pollSeconds * 1000);
+    await sleepOrWake(cfg.pollSeconds * 1000);
   }
 }
 
