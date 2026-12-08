@@ -921,6 +921,7 @@ async function prepareApp(cfg: Config, issue: Issue): Promise<string | null> {
 async function tickHub(cfg: Config, containers: Container[], slots: { free: number }) {
   const hub = cfg.hub!.repo;
   await ensureRepo(cfg, hub, [NEW_APP_LABEL]);
+  await adoptAssigned(cfg, hub, NEW_APP_LABEL[0]);
   const issues: Issue[] = JSON.parse(await gh(["issue", "list", "-R", hub, "--label", NEW_APP_LABEL[0], "--state", "open",
     "--json", "number,title,body,url,labels,comments,author", "--limit", "50"]));
   issues.sort((a, b) => a.number - b.number);
@@ -1087,7 +1088,21 @@ export const needsSpec = (cfg: Config, issue: Issue) => !specPathOf(cfg, issue) 
 
 const depChecked = new Map<string, number>();
 
+/** Issues, die dem Factory-Account zugewiesen sind, bekommen das Label (dann läuft alles wie gewohnt).
+ *  Zuweisen dürfen bei GitHub nur Personen mit Schreib- bzw. Triage-Rechten im Repo. */
+async function adoptAssigned(cfg: Config, repo: string, label: string) {
+  if (!FACTORY_LOGIN) return;
+  const assigned = JSON.parse(await gh(["issue", "list", "-R", repo, "--assignee", FACTORY_LOGIN, "--state", "open",
+    "--json", "number,labels", "--limit", "50"])) as { number: number; labels: { name: string }[] }[];
+  for (const i of assigned) {
+    if (i.labels.some((l) => l.name === label)) continue;
+    await gh(["issue", "edit", String(i.number), "-R", repo, "--add-label", label]);
+    log("assign:adopted", { repo, issue: i.number, label });
+  }
+}
+
 async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number }) {
+  await adoptAssigned(cfg, repo, cfg.label);
   const issues: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", cfg.label, "--state", "open",
     "--json", "number,title,body,url,labels,comments", "--limit", "100"]));
   issues.sort((a, b) => a.number - b.number); // älteste zuerst
