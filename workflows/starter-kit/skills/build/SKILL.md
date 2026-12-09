@@ -53,6 +53,7 @@ From `design.md` → "Backend nötig?". Backend means: database, user accounts, 
 - [ ] Backend (if any): migrations, RLS, validation, auth checks, integration tests
 - [ ] Lint, typecheck, tests and build pass locally
 - [ ] `features/INDEX.md` unchanged on the branch
+- [ ] Docs current: new conventions, commands or environment variables → `docs/stack.md`; changed setup or start commands → section "Lokal starten" in `README.md` and the project section of `CLAUDE.md`. Do **not** edit the feature list between `<!-- factory:features:… -->` in the README (the runner maintains it after the merge).
 - [ ] Short implementation notes added at the end of `design.md` ("Umsetzung": what was built, deviations from the plan and why)
 
 ## Commits

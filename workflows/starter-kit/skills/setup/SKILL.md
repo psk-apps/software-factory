@@ -35,6 +35,30 @@ Sprache: wie der Auftrag (Standard Deutsch). Halte dich an die Vorlagen im Repo.
 3. `docs/stack.md`: jede Zeile der Vorlage. Unter **Stack-Packs** nur Namen, die unter `/factory/workflows/starter-kit/stacks/` existieren, sonst „keine" und die Konventionen direkt darunter. Umgebungsvariablen auflisten, die die App erwartet.
 4. `docs/design-system.md`
 5. `features/INDEX.md`: Feature-Karte (je Feature eine test- und auslieferbare Einheit, Status `Roadmap`), **Bau-Reihenfolge**, „Nächste freie ID". Projekt-Einrichtung ist kein Feature, Login schon.
+6. `README.md` **ersetzen** (die Template-README gehört nicht ins Projekt):
+   ```
+   # <App-Name>
+
+   <2–3 Sätze aus der Vision: was, für wen>
+
+   ## Funktionen
+
+   <!-- factory:features:start -->
+   _Noch keine Funktionen gemergt._
+   <!-- factory:features:end -->
+
+   Geplant: siehe [features/INDEX.md](features/INDEX.md). Die Liste oben pflegt die Factory nach jedem Merge.
+
+   ## Lokal starten
+   <Befehle aus .factory/setup.json, z. B. npm ci, npm run dev>
+
+   ## Technik und Datenschutz
+   <Stack in einer Zeile, Datenhaltung, Verweis auf docs/stack.md>
+
+   ## Entwicklung
+   Läuft über die Software Factory, siehe [CLAUDE.md](CLAUDE.md).
+   ```
+7. `CLAUDE.md`: direkt unter der Überschrift einen Abschnitt `## Dieses Projekt` einfügen (3–5 Zeilen): was die App ist, Stack und Datenhaltung in einem Satz, wo der Code liegt (z. B. `src/app`, `src/components`, `src/lib`), wichtigste Befehle. Den Rest der Datei unverändert lassen.
 
 ## 4. Grundgerüst
 1. Stack mit dem offiziellen Generator ins Repo-Verzeichnis legen, ohne `docs/`, `features/`, `.factory/`, `CLAUDE.md`, `README.md` zu überschreiben. Generatoren, die ein leeres Verzeichnis verlangen: in einen temporären Ordner erzeugen und die Dateien hineinkopieren. Beispiel Next.js:
