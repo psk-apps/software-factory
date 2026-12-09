@@ -819,3 +819,15 @@ test("Issue-Titel bekommt die Feature-ID aus der Spec", async () => {
   assert.equal(titleWithId("Menü mobil", null), null, "noch keine Spec");
   assert.equal(titleWithId("Menü mobil", "docs/spec.md"), null, "kein PROJ-Ordner");
 });
+
+test("Neue App: Vorlage im Steuer-Repo und Link im Dashboard", async () => {
+  const { NEW_APP_TEMPLATE } = await import("./main.ts");
+  const { renderDashboard } = await import("./dashboard.ts");
+  assert.ok(NEW_APP_TEMPLATE.includes("labels: new-app") && NEW_APP_TEMPLATE.includes('title: "Neue App: "'));
+  const d = { updatedAt: "x", token: "T", previews: [], repos: [], hub: { repo: "o/hub", url: "https://github.com/o/hub", issues: [] } };
+  const phone = renderDashboard(d, { android: true });
+  assert.ok(phone.includes('href="intent://github.com/o/hub/issues#Intent;'), "Handy: GitHub-App");
+  assert.ok(phone.includes("Vorlage „Neue App“"));
+  const pc = renderDashboard(d);
+  assert.ok(pc.includes('href="https://github.com/o/hub/issues/new/choose"'), "Rechner: Vorlagenauswahl");
+});

@@ -1290,9 +1290,33 @@ async function prepareApp(cfg: Config, issue: Issue): Promise<string | null> {
   return target;
 }
 
+/** Issue-Vorlage „Neue App“ im Steuer-Repo: Die GitHub-App am Handy bietet sie beim Anlegen an und setzt Titel und Label gleich mit. */
+export const NEW_APP_TEMPLATE = `---
+name: Neue App
+about: Eine neue App von der Software Factory einrichten lassen
+title: "Neue App: "
+labels: new-app
+---
+
+Was soll die App können? Ein, zwei Sätze reichen. Name, Technik und Deployment klärt die Factory hier im Issue mit dir.
+`;
+const hubTemplateDone = new Set<string>();
+async function ensureHubTemplate(repo: string) {
+  if (hubTemplateDone.has(repo)) return;
+  const path = ".github/ISSUE_TEMPLATE/neue-app.md";
+  const exists = await gh(["api", `repos/${repo}/contents/${path}`, "--jq", ".sha"]).then(() => true).catch(() => false);
+  if (!exists) {
+    await gh(["api", "-X", "PUT", `repos/${repo}/contents/${path}`, "-f", "message=docs: Issue-Vorlage für neue Apps",
+      "-f", `content=${Buffer.from(NEW_APP_TEMPLATE, "utf8").toString("base64")}`]);
+    log("hub:template", { repo });
+  }
+  hubTemplateDone.add(repo);
+}
+
 async function tickHub(cfg: Config, containers: Container[], slots: { free: number }) {
   const hub = cfg.hub!.repo;
   await ensureRepo(cfg, hub, [NEW_APP_LABEL]);
+  await ensureHubTemplate(hub).catch((e) => log("hub:template-error", { repo: hub, error: String(e) }));
   await adoptAssigned(cfg, hub, NEW_APP_LABEL[0]);
   const issues: Issue[] = JSON.parse(await gh(["issue", "list", "-R", hub, "--label", NEW_APP_LABEL[0], "--state", "open",
     "--json", "number,title,body,url,labels,comments,author", "--limit", "50"]));
