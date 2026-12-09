@@ -57,6 +57,10 @@ Eigener Docker-Container pro Issue
 - **Lokale Skills** (`local-skills/`): `init` (Projekt aufsetzen inkl. Stack), `write-spec` (Spec im Interview erarbeiten), `to-factory` (an die Factory übergeben). Einmal pro Rechner installieren: `./scripts/install-local-skills.sh`.
 - **Projekt-Vorlage**: [factory-template](https://github.com/AlexPEClub/factory-template), stack-unabhängig. Neues Projekt: `./scripts/new-project.sh mein-projekt`.
 
+## Updates der Factory
+
+Nach jedem Merge auf `main` dieses Repos aktualisiert sich die Factory selbst: Ein systemd-Timer (`factory-update.timer`) schaut alle 2 Minuten nach, nach einem Push über den Webhook sofort. Gibt es eine neue Version, läuft `factory-rollout` (pull, Job-Image bauen, Runner neu starten), aber erst, wenn gerade kein Agent arbeitet (spätestens nach 3 Stunden). Die aktuelle Version steht unten im Dashboard. Abschalten: `"autoUpdate": false` in der Config. Von Hand geht weiterhin `factory-rollout`; Verlauf: `journalctl -u factory-update`.
+
 ## Dashboard
 
 Auf `http://<host>:4000/` (gleicher Login wie die Vorschauen) zeigt die Factory eine Übersicht: alle laufenden Vorschauen mit Link, Stand und zugehörigem PR/Issue, alle angebundenen Repos mit offenen Pull Requests und Issues (mit Factory-Status), offene Aufträge für neue Apps und einen Link zum Board. Bei `"main": "on-demand"` startet und stoppt ein Knopf die Vorschau von main (legt das Issue mit Label `preview` an bzw. schließt es). Läuft automatisch, sobald `preview` konfiguriert ist; die Seite aktualisiert sich live (sofort nach Webhooks, Vorschauen alle 5 Sekunden), GitHub-Daten sonst höchstens alle 2 Minuten.
