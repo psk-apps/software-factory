@@ -24,9 +24,19 @@ const STAGE_TEXT: Record<string, string> = {
 export const esc = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
-// GitHub-Links ohne neuen Tab: Nur so übergibt das Handy sie an die GitHub-App. Vorschauen öffnen in einem neuen Tab.
+// Android öffnet Links aus einem eingebetteten Browser (z. B. aus dem Claude-Chat) nicht in der GitHub-App,
+// sondern bleibt im Tab, wo GitHub nicht angemeldet ist (404 bei privaten Repos). Ein intent://-Link startet
+// die App direkt und fällt ohne App auf die normale Adresse zurück. Nur für Seiten, die die App öffnen kann.
+const APP_PATH = /^https:\/\/github\.com\/[^/?#]+\/[^/?#]+(\/(issues|pulls?)(\/\d+)?)?\/?$/;
+export function githubHref(href: string, android = false): string {
+  if (!android || !APP_PATH.test(href)) return href;
+  return `intent://${href.slice("https://".length)}#Intent;scheme=https;package=com.github.android;` +
+    `S.browser_fallback_url=${encodeURIComponent(href)};end`;
+}
+let android = false;
+// GitHub-Links ohne neuen Tab, damit das Handy sie an die App übergibt. Vorschauen öffnen in einem neuen Tab.
 const a = (href: string, text: string) => /^https:\/\/github\.com\//.test(href)
-  ? `<a href="${esc(href)}">${esc(text)}</a>`
+  ? `<a href="${esc(githubHref(href, android))}">${esc(text)}</a>`
   : `<a href="${esc(href)}" target="_blank" rel="noopener">${esc(text)}</a>`;
 const stage = (s?: string) => s ? `<span class="tag t-${esc(s)}">${esc(STAGE_TEXT[s] ?? s)}</span>` : "";
 const form = (action: string, token: string, fields: Record<string, string>, label: string, cls = "") =>
@@ -40,7 +50,8 @@ function itemList(items: DashItem[], empty: string): string {
   return `<ul>${items.map((i) => `<li>${a(i.url, `#${i.number}`)} ${esc(i.title)} ${stage(i.stage)}</li>`).join("")}</ul>`;
 }
 
-export function renderDashboard(d: DashData): string {
+export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): string {
+  android = !!opts.android;
   const previews = d.previews.length
     ? `<table><thead><tr><th>Repo</th><th>Was</th><th>Vorschau</th><th>Stand</th><th></th></tr></thead><tbody>${d.previews.map((p) => `
       <tr>
