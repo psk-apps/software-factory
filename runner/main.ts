@@ -267,7 +267,12 @@ async function comment(repo: string, n: number, stage: string, text: string) {
   await gh(["issue", "comment", String(n), "-R", repo, "--body-file", "-"], `${MARK}${stage} -->\n${text}`);
 }
 
-const loginOf = (c: Comment) => c.author?.login ?? "";
+/** Wer hat geantwortet? Bei 👍-Antworten (von der Factory im Namen der Person geschrieben) die Person selbst. */
+const loginOf = (c: Comment) => {
+  const login = c.author?.login ?? "";
+  const proxy = login && login === FACTORY_LOGIN ? c.body.match(/<!-- software-factory-proxy: ([A-Za-z0-9-]+) -->/)?.[1] : undefined;
+  return proxy ?? login;
+};
 /** Kommentar der Factory selbst: Marker zählen nur, wenn sie vom Login der Factory stammen. */
 export const isFactoryComment = (c: Comment) => !!FACTORY_LOGIN && loginOf(c) === FACTORY_LOGIN && c.body.includes(MARK);
 /** Darf diese Person der Factory antworten oder Änderungen wünschen? */
@@ -1154,6 +1159,7 @@ async function tickHub(cfg: Config, containers: Container[], slots: { free: numb
     await syncBoard(cfg, issue.url, current);
 
     // Erst klären (Phase Planung, ohne Repo), dann anlegen und einrichten (Phase Einrichtung)
+    await adoptThumbsUp(cfg, hub, issue).catch((e) => log("thumbs:error", { repo: hub, issue: issue.number, error: String(e) }));
     const answered = humanCommentsSinceFactory(cfg, issue).length > 0;
     const hasRepo = !!getState(cfg, hub, issue.number).target;
     let phase: Phase = hasRepo ? "init" : "plan";
@@ -1254,6 +1260,47 @@ async function markMerged(repo: string, issue: Issue) {
   } catch (e) {
     log("index:error", { repo, issue: issue.number, error: String(e) }); // z. B. keine INDEX.md im Repo
   }
+}
+
+// ---------- 👍 als Antwort ----------
+// Ein 👍 einer berechtigten Person auf den letzten Kommentar der Factory gilt als kurze Antwort:
+// Rückfrage → „Alle Vorschläge übernehmen“, Spec-Entwurf bzw. Review → „passt“, Fehlschlag → „Bitte erneut versuchen“.
+// Die Factory schreibt die Antwort als Kommentar ins Issue (mit Kennzeichen), damit auch der Agent sie liest.
+// GitHub schickt für Reaktionen keinen Webhook: erkannt wird das 👍 bei der nächsten Abfrage.
+
+const PROXY = /<!-- software-factory-proxy: ([A-Za-z0-9-]+) -->/;
+
+/** Text einer Antwort ohne Kennzeichen (bei 👍-Antworten nur die eigentliche Antwortzeile). */
+export const answerText = (c: Comment) => PROXY.test(c.body) ? (c.body.replace(PROXY, "").trim().split("\n")[0] ?? "").trim() : c.body;
+
+/** Welche Antwort ein 👍 im aktuellen Zustand bedeutet (null = keine). */
+export function thumbsMeaning(stage: string | undefined, factoryComment: string): string | null {
+  if (stage === "review") return "passt";
+  if (stage === "question") return /Spec-Entwurf/.test(factoryComment) ? "passt" : "Alle Vorschläge übernehmen";
+  if (stage === "failed") return "Bitte erneut versuchen";
+  return null;
+}
+
+const thumbsChecked = new Map<string, number>();
+/** Prüft, ob auf den letzten Kommentar der Factory ein 👍 kam, und schreibt dann die Antwort ins Issue. */
+async function adoptThumbsUp(cfg: Config, repo: string, issue: Issue) {
+  const meaning = (c: Comment) => thumbsMeaning(stageOf(issue), c.body);
+  if (humanCommentsSinceFactory(cfg, issue).length) return;               // es gibt schon eine Antwort
+  const last = [...issue.comments].reverse().find(isFactoryComment);
+  const id = last?.url?.match(/#issuecomment-(\d+)/)?.[1];
+  if (!last || !id || !meaning(last)) return;
+  const key = `${repo}#${id}`;
+  if (Date.now() - (thumbsChecked.get(key) ?? 0) < 20_000) return;        // nicht bei jedem schnellen Durchlauf fragen
+  thumbsChecked.set(key, Date.now());
+  const reactions = JSON.parse(await gh(["api", `repos/${repo}/issues/comments/${id}/reactions?content=%2B1&per_page=100`])) as { user: { login: string } }[];
+  const by = reactions.map((r) => r.user?.login).find((l) => l && l !== FACTORY_LOGIN && isTrusted(cfg, l));
+  if (!by) return;
+  const text = meaning(last)!;
+  const body = `<!-- software-factory-proxy: ${by} -->\n${text}\n\n<sub>👍 von @${by} auf den letzten Kommentar der Factory</sub>`;
+  await gh(["issue", "comment", String(issue.number), "-R", repo, "--body-file", "-"], body);
+  await gh(["api", "-X", "POST", `repos/${repo}/issues/comments/${id}/reactions`, "-f", "content=eyes"]).catch(() => {});
+  issue.comments.push({ author: { login: FACTORY_LOGIN }, body, createdAt: new Date().toISOString() });
+  log("thumbs:adopted", { repo, issue: issue.number, by, as: text });
 }
 
 // ---------- Freigabe per Kommentar und Konflikte ----------
@@ -1487,6 +1534,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     let lost = false;
     let conflictHead: string | null = null;
     const marker = lastFactoryMarker(issue);
+    await adoptThumbsUp(cfg, repo, issue).catch((e) => log("thumbs:error", { repo, issue: issue.number, error: String(e) }));
     const answered = humanCommentsSinceFactory(cfg, issue).length > 0;
     // Feature ohne Spec: zuerst Interview im Issue (Phase spec), sonst Prüfung
     const first: Phase = needsSpec(cfg, issue) ? "spec" : "check";
@@ -1511,7 +1559,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
         const humans = humanCommentsSinceFactory(cfg, issue);
         const last = humans[humans.length - 1];
         const st = getState(cfg, repo, issue.number);
-        if (last && isApproval(last.body)) {
+        if (last && isApproval(answerText(last))) {
           if (!st.approved) { setState(cfg, repo, issue.number, { ...st, approved: true }); log("review:approved", { repo, issue: issue.number, by: loginOf(last) }); }
         } else if (last) {
           // Änderungswunsch: eine frühere Freigabe gilt nicht mehr
@@ -1557,7 +1605,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     } else {
       // Spec-Interview: ausdrücklich sagen, ob der Entwurf freigegeben wurde
       const humans = humanCommentsSinceFactory(cfg, issue);
-      const approvedDraft = phase === "spec" && marker?.status === "question" && humans.length > 0 && isApproval(humans[humans.length - 1].body);
+      const approvedDraft = phase === "spec" && marker?.status === "question" && humans.length > 0 && isApproval(answerText(humans[humans.length - 1]));
       await launch(cfg, repo, issue, phase, mode, prUrl,
         approvedDraft ? "Der Mensch hat den letzten Spec-Entwurf freigegeben. Lege die Spec genau so an, pushe sie auf main und melde spec-ready." : undefined);
     }

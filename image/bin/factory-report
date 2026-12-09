@@ -95,7 +95,7 @@ case "$STAGE" in
       echo "_Die Factory entwickelt das Feature, sobald ein Platz frei ist._"; } | comment ;;
   question)
     { echo "$MARK"; echo "### ❓ Rückfrage"; echo; echo "$SUMMARY"; echo; echo "$QUESTION"; echo;
-      echo "_Antworte einfach hier im Issue. Die Factory macht danach automatisch weiter._"; } | comment ;;
+      echo "_Antworte einfach hier im Issue, oder 👍 auf diesen Kommentar für „Alle Vorschläge übernehmen“. Die Factory macht danach automatisch weiter._"; } | comment ;;
   rejected)
     { echo "$MARK"; echo "### ⛔ So kann die Factory das nicht umsetzen"; echo; echo "$SUMMARY"; echo; echo "$QUESTION"; echo;
       echo "_Wenn du die Spec angepasst hast, schreib hier einen kurzen Kommentar. Dann prüft die Factory erneut._"; } | comment ;;
@@ -107,7 +107,7 @@ case "$STAGE" in
     cp "$BODY_FILE" /work/spec-draft.md 2>/dev/null || true
     { echo "$MARK"; echo "### 📝 Spec-Entwurf zur Freigabe"; echo; echo "$SUMMARY"; echo;
       echo "<details><summary>Komplette Spec anzeigen</summary>"; echo; cat "$BODY_FILE"; echo; echo "</details>"; echo;
-      echo "_Passt alles? Antworte \`passt\`, dann legt die Factory die Spec an und baut. Sonst schreib einfach, was du ändern willst._"; } | comment ;;
+      echo "_Passt alles? Antworte \`passt\` oder 👍 auf diesen Kommentar, dann legt die Factory die Spec an und baut. Sonst schreib einfach, was du ändern willst._"; } | comment ;;
   spec-ready)
     { echo "<!-- software-factory:new:spec -->"; echo "### 📄 Spec angelegt"; echo; echo "Spec: $SPEC"; echo; echo "$SUMMARY"; echo;
       echo "_Die Factory prüft die Spec jetzt und baut danach._"; } | comment ;;
@@ -123,7 +123,7 @@ case "$STAGE" in
     REPORT=""; [ -n "$BODY_FILE" ] && [ -f "$BODY_FILE" ] && REPORT=$(cat "$BODY_FILE")
     { echo "$MARK"; echo "### 👀 Abnahme bestanden, bereit zum Review: $PR_URL"; echo; echo "$SUMMARY";
       [ -n "$REPORT" ] && { echo; echo "$REPORT"; }
-      echo; echo "_Passt alles? Kommentiere hier \`/merge\` (oder „passt“), dann mergt die Factory. Änderungswünsche einfach hier ins Issue schreiben._"; } | comment
+      echo; echo "_Passt alles? Kommentiere hier \`/merge\` (oder „passt“) oder 👍 auf diesen Kommentar, dann mergt die Factory. Änderungswünsche einfach hier ins Issue schreiben._"; } | comment
     if [ -n "$REPORT" ]; then
       PR_NR="${PR_URL##*/}"
       { echo "<!-- software-factory:acceptance -->"; echo "### ✅ Unabhängige Abnahme"; echo; echo "$REPORT"; } | gh pr comment "$PR_NR" -R "$REPO" --body-file - >/dev/null || true
