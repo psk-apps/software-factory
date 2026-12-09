@@ -784,3 +784,12 @@ test("Umgebung: Variablen aus offenen PRs werden ergänzt und markiert", async (
   const html = renderEnvPage({ repo: "o/r", token: "T", vars, values: {}, fromConfig: [], exampleFound: true });
   assert.ok(html.includes("neu in PR #2, PR #4"));
 });
+
+test("Umgebung: TOTP-Feld bietet Einrichtung in der Authenticator-App", async () => {
+  const { renderEnvPage, parseEnvExample } = await import("./dashboard.ts");
+  const vars = parseEnvExample("ADMIN_TOTP_SECRET=\nSECRET_KEY=\n");
+  const html = renderEnvPage({ repo: "o/schreinerei", token: "T", vars, values: {}, fromConfig: [], exampleFound: true });
+  assert.ok(html.includes('class="totp" data-for="v-ADMIN_TOTP_SECRET" data-issuer="schreinerei (Vorschau)"'));
+  assert.ok(!html.includes('data-for="v-SECRET_KEY" data-issuer'), "nur bei TOTP");
+  assert.ok(html.includes("otpauth://totp/"));
+});
