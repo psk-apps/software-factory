@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { esc, renderDashboard, type DashData, type DashItem, type DashPreview, type DashRepo } from "./dashboard.ts";
+import { esc, githubHref, renderDashboard, type DashData, type DashItem, type DashPreview, type DashRepo } from "./dashboard.ts";
 
 export type Config = {
   repos: string[];
@@ -1785,6 +1785,7 @@ async function dashboardData(cfg: Config): Promise<DashData> {
 function startDashboard(cfg: Config) {
   if (!cfg.preview) return;
   const port = cfg.dashboard?.port ?? 8788;
+  const isAndroid = (req: Request) => /Android/i.test(req.headers.get("user-agent") ?? "");
   const back = (msg: string) => { dash.message = msg; dash.messageAt = Date.now(); return new Response(null, { status: 303, headers: { location: "/" } }); };
   Bun.serve({
     hostname: "127.0.0.1", port,
@@ -1792,7 +1793,7 @@ function startDashboard(cfg: Config) {
       const url = new URL(req.url);
       try {
         if (req.method === "GET" && url.pathname === "/") {
-          return new Response(renderDashboard(await dashboardData(cfg)), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+          return new Response(renderDashboard(await dashboardData(cfg), { android: isAndroid(req) }), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
         }
         if (req.method === "POST" && (url.pathname === "/preview/start" || url.pathname === "/preview/stop")) {
           const form = await req.formData();
@@ -1806,7 +1807,7 @@ function startDashboard(cfg: Config) {
               "--body", "Gestartet über das Dashboard der Software Factory. Issue schließen beendet die Vorschau."])).trim();
             log("dashboard:preview-start", { repo, issue: issueUrl });
             dash.dirty = true; wake();
-            return back(`Vorschau für <b>${esc(repo)}</b> wird gebaut (1–2 Minuten): <a href="${esc(issueUrl)}">Issue</a>`);
+            return back(`Vorschau für <b>${esc(repo)}</b> wird gebaut (1–2 Minuten): <a href="${esc(githubHref(issueUrl, isAndroid(req)))}">Issue</a>`);
           }
           const n = Number(form.get("issue"));
           const issue = JSON.parse(await gh(["issue", "view", String(n), "-R", repo, "--json", "labels,state"])) as { labels: { name: string }[]; state: string };
