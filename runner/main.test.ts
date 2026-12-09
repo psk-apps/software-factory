@@ -659,3 +659,11 @@ test("Dashboard: Hinweis, solange die Repos noch geladen werden", async () => {
   assert.ok(renderDashboard({ ...base, loading: true }).includes("Repos werden geladen"));
   assert.ok(!renderDashboard(base).includes("Repos werden geladen"));
 });
+
+test("Vorschauen von gelöschten Repos werden erkannt", async () => {
+  const { orphanRepos } = await import("./main.ts");
+  assert.deepEqual(orphanRepos(["o/a", "o/weg", "o/weg"], ["o/a", "o/b"], true), ["o/weg"]);
+  assert.deepEqual(orphanRepos(["O/A"], ["o/a"], true), [], "Groß/klein egal");
+  assert.deepEqual(orphanRepos(["o/weg"], ["o/a"], false), [], "Liste nicht geladen: nichts abräumen");
+  assert.deepEqual(orphanRepos(["o/weg"], [], true), [], "leere Liste: nichts abräumen");
+});
