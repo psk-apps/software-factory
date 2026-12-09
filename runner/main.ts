@@ -338,6 +338,7 @@ async function discoverRepos(cfg: Config): Promise<string[]> {
       "--no-archived", "--json", "nameWithOwner", "--limit", "500"])) as { nameWithOwner: string }[];
     const repos = list.map((r) => r.nameWithOwner);
     const fresh = repos.filter((r) => !discovered.repos.includes(r));
+    for (const r of fresh) preparedRepos.delete(r); // neu (oder neu angelegt): Labels und Board erneut sicherstellen
     discovered = { at: Date.now(), repos };
     if (fresh.length) log("org:repos", { org: cfg.org.name, new: fresh, total: repos.length });
   } catch (e) {
@@ -1099,6 +1100,7 @@ async function prepareApp(cfg: Config, issue: Issue): Promise<string | null> {
   }
 
   await gh(["repo", "create", target, `--${hub.visibility ?? "private"}`, "--template", hub.template]);
+  preparedRepos.delete(target); // gleichnamiges Repo kann es früher schon gegeben haben: Labels sicher neu anlegen
   // GitHub erzeugt Repos aus Templates asynchron: warten, bis der erste Commit da ist
   for (let i = 0; i < 30; i++) {
     if (await gh(["api", `repos/${target}/commits?per_page=1`]).then(() => true).catch(() => false)) break;
@@ -1161,6 +1163,8 @@ async function tickHub(cfg: Config, containers: Container[], slots: { free: numb
     else if (answered && current === "failed") mode = "retry";
     if (!mode || slots.free <= 0) continue;
     if (lost && !(await lostJob(cfg, hub, issue))) continue;
+    // Die Planung arbeitet im Steuer-Repo; die Einrichtung muss mit einem frischen Klon des neuen Repos starten
+    if (phase === "init" && mode === "new") rmSync(join(jobDir(cfg, hub, issue.number), "repo"), { recursive: true, force: true });
     if (phase === "plan") {
       await launch(cfg, hub, issue, "plan", mode);
       slots.free--;
@@ -1574,7 +1578,11 @@ async function tick(cfg: Config) {
       if (cfg.org) await ensureRepo(cfg, repo);
       await tickRepo(cfg, repo, containers, slots);
     }
-    catch (e) { log("repo:error", { repo, error: String(e) }); }
+    catch (e) {
+      log("repo:error", { repo, error: String(e) });
+      // Fehlt ein Label (z. B. Repo gelöscht und neu angelegt), beim nächsten Durchlauf neu einrichten
+      if (/label|not found/i.test(String(e))) preparedRepos.delete(repo);
+    }
   }
 
   await maybeImprove(cfg, slots.free).catch((e) => log("improve:error", { error: String(e) }));
