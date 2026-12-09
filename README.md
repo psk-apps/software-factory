@@ -59,7 +59,9 @@ Eigener Docker-Container pro Issue
 
 ## Vorschau von main und CI/CD
 
-- Mit `"preview": { …, "main": true }` läuft für jedes Repo dauerhaft eine Vorschau des Standard-Branches (Port 4101, 4102 … fest pro Repo). Nach jedem Merge baut sie neu; den Link trägt die Factory oben in die README des Projekts ein.
+- Vorschau des Standard-Branches (Port 4101, 4102 … fest pro Repo, nach jedem Merge neu gebaut, Link oben in der README):
+  - `"preview": { …, "main": true }`: für jedes Repo dauerhaft.
+  - `"main": "on-demand"`: nur bei Bedarf. Issue mit Label **`preview`** im Repo der App öffnen → die Factory startet die Vorschau und kommentiert den Link; Issue schließen beendet sie; nach `mainHours` Stunden (Standard 8) endet sie von selbst und das Issue wird geschlossen. Repos mit dem Topic **`factory-preview`** behalten ihre Vorschau dauerhaft.
 - Hat ein Projekt eine `docker-compose.yml` (z. B. Angular-Frontend + Flask-Backend), startet die Vorschau genau diese: Ports und Umgebungsvariablen (z. B. `BACKEND_URL`) kommen aus dem Projekt. Der Dienst nach außen veröffentlicht `"${APP_PORT:-8080}:<port>"`, alle anderen nichts. Vor dem Start prüft der Runner die Datei und lehnt alles ab, womit ein Container an die VM käme (`privileged`, Host-Netz, Host-Ordner, fremde `env_file`s, weitere Ports …). Bauen läuft im Hintergrund, der Link kommt, sobald die App antwortet.
 - Das Projekt-Template bringt `.github/workflows/ci.yml` mit: Checks aus `.factory/setup.json` bei jedem PR, auf `main` zusätzlich ein Docker-Image nach `ghcr.io/<org>/<repo>` (Tags `main`, `latest`, `sha-…`). Das Deployment-Ziel klärt die Factory bei der Projektanlage und bei Stack-Änderungen im Issue und hält es in `docs/stack.md` fest.
 
