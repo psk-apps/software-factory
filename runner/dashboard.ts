@@ -14,7 +14,8 @@ export type DashRepo = {
 
 /** Eine Variable aus .env.example (Name, Beschreibung aus den Kommentarzeilen davor, Beispielwert). */
 export type HashFormat = "werkzeug" | "bcrypt" | "argon2";
-export type EnvVar = { name: string; description: string; example: string; secret: boolean; hash?: HashFormat; base32?: boolean };
+export type EnvVar = { name: string; description: string; example: string; secret: boolean; hash?: HashFormat; base32?: boolean;
+  /** Nur in offenen PRs vorhanden, noch nicht in main */ from?: string[] };
 const SECRET_NAME = /(PASS|SECRET|TOKEN|KEY|HASH|CREDENTIAL|PRIVATE)/i;
 /** Art der Variable aus Name und Beschreibung: Passwort-Hash (mit Format) oder TOTP-Geheimnis (Base32). */
 export function envKind(name: string, description = ""): Pick<EnvVar, "hash" | "base32"> {
@@ -340,7 +341,7 @@ export function renderEnvPage(d: EnvPageData): string {
     const value = has && !v.secret ? d.values[v.name] : "";
     const status = has ? `<span class="tag t-ok">gesetzt</span>` : d.fromConfig.includes(v.name) ? `<span class="tag">aus config.json</span>` : `<span class="tag t-question">fehlt</span>`;
     return `<section class="card">
-      <div class="card-head"><label for="v-${esc(v.name)}" style="margin:0"><code style="color:var(--fg);font-size:14px">${esc(v.name)}</code></label>${status}</div>
+      <div class="card-head"><label for="v-${esc(v.name)}" style="margin:0"><code style="color:var(--fg);font-size:14px">${esc(v.name)}</code></label><span>${v.from ? `<span class="tag t-working">neu in ${esc(v.from.join(", "))}</span> ` : ""}${status}</span></div>
       ${v.description ? `<p class="hint" style="margin-top:4px">${esc(v.description)}</p>` : `<div style="height:8px"></div>`}
       <input type="${v.secret ? "password" : "text"}" id="v-${esc(v.name)}" name="v:${esc(v.name)}" value="${esc(value)}" autocomplete="off" autocapitalize="off" spellcheck="false"
         placeholder="${esc(has && v.secret ? "•••••• gesetzt (leer lassen = unverändert)" : v.example ? `z. B. ${v.example}` : "")}">
@@ -356,7 +357,7 @@ export function renderEnvPage(d: EnvPageData): string {
     <a class="pill" href="/">← Zurück</a>
     <h1>Umgebung · ${esc(short(d.repo))}</h1>
   </header>
-  <p class="muted" style="margin:8px 2px 0;font-size:14px">Gilt nur für Vorschauen (PR und main), nicht fürs Deployment. Die Werte liegen nur auf der Factory-VM; Passwörter werden nie wieder angezeigt. Speichern startet laufende Vorschauen neu.</p>
+  <p class="muted" style="margin:8px 2px 0;font-size:14px">Gilt für alle Vorschauen dieses Repos (PRs und main), nicht fürs Deployment. Die Werte liegen nur auf der Factory-VM; Passwörter werden nie wieder angezeigt. Speichern startet alle laufenden Vorschauen des Repos mit den neuen Werten neu. Variablen „neu in PR“ gibt es in main noch nicht; dort werden sie einfach ignoriert, bis der PR gemergt ist.</p>
   ${d.message ? `<p class="msg">${d.message}</p>` : ""}
   ${d.exampleFound ? "" : `<p class="msg">Das Repo hat noch keine <code>.env.example</code>. Die Factory legt sie an, sobald die App Umgebungsvariablen braucht. Bis dahin kannst du unten frei Variablen hinzufügen.</p>`}
   <form method="post" action="/env">

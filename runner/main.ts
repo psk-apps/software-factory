@@ -1847,11 +1847,24 @@ const DASH_TOKEN = randomBytes(16).toString("hex");
 type DashRepoData = { url: string; prs: (DashItem & { head: string })[]; issues: DashItem[]; previewIssue?: DashItem; envVars?: EnvVar[] };
 
 /** .env.example aus dem Standard-Branch: welche Variablen die App erwartet (null = keine Datei). */
-async function fetchEnvExample(repo: string): Promise<EnvVar[] | undefined> {
+async function fetchEnvExample(repo: string, ref?: string): Promise<EnvVar[] | undefined> {
   try {
-    const b64 = (await gh(["api", `repos/${repo}/contents/.env.example`, "--jq", ".content"])).replace(/\s/g, "");
+    const path = `repos/${repo}/contents/.env.example${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`;
+    const b64 = (await gh(["api", path, "--jq", ".content"])).replace(/\s/g, "");
     return parseEnvExample(Buffer.from(b64, "base64").toString("utf8"));
   } catch { return undefined; }
+}
+/** Variablen aus main plus die, die nur in offenen PRs stehen (markiert mit from: "PR #n"). */
+export function mergeEnvVars(main: EnvVar[] | undefined, prs: { pr: number; vars?: EnvVar[] }[]): EnvVar[] | undefined {
+  const out = [...(main ?? [])];
+  for (const { pr, vars } of prs) {
+    for (const v of vars ?? []) {
+      const known = out.find((x) => x.name === v.name);
+      if (!known) out.push({ ...v, from: [`PR #${pr}`] });
+      else if (known.from) known.from = [...known.from, `PR #${pr}`];
+    }
+  }
+  return main || out.length ? out : undefined;
 }
 const dash = { at: 0, dirty: true, loaded: false, repos: new Map<string, DashRepoData>(), hubIssues: [] as DashItem[], message: "", messageAt: 0 };
 
@@ -1903,12 +1916,15 @@ async function doRefreshDashboard(cfg: Config, repos: string[]) {
         fetchEnvExample(repo),
       ]);
       const preview = issues.find((i) => i.labels.some((l) => l.name === "preview"));
+      // Variablen, die ein offener PR neu einführt (in main noch nicht vorhanden): sonst ließe sich die PR-Vorschau nicht einrichten
+      const prVars = await Promise.all(prs.map(async (p) => ({ pr: p.number, vars: await fetchEnvExample(repo, p.headRefName) })));
+      const allVars = mergeEnvVars(envVars, prVars);
       next.set(repo, {
         url: `https://github.com/${repo}`,
         issues: issues.filter((i) => i !== preview).map((i) => ({ number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? undefined })),
         prs: prs.map((p) => ({ number: p.number, title: p.title, url: p.url, head: p.headRefName })),
         previewIssue: preview ? { number: preview.number, title: preview.title, url: preview.url } : undefined,
-        envVars,
+        envVars: allVars,
       });
     } catch (e) {
       log("dashboard:error", { repo, error: String(e) });
@@ -2018,7 +2034,10 @@ function startDashboard(cfg: Config) {
                 if (Object.keys(values).length) all[repo] = values; else delete all[repo];
                 writeStoredEnv(live, all);
                 log("dashboard:env-saved", { repo, names: Object.keys(values) }); // nur Namen, keine Werte
-                message = "Gespeichert. Laufende Vorschauen starten in 1–2 Minuten mit den neuen Werten neu.";
+                const running = (await listPreviews()).filter((p) => p.repo === repo);
+                message = running.length
+                  ? `Gespeichert. Neustart mit den neuen Werten (1–2 Minuten): ${running.map((p) => p.issue === 0 ? "main" : `Vorschau zu #${p.issue}`).join(", ")}.`
+                  : "Gespeichert. Gerade läuft keine Vorschau; die Werte gelten beim nächsten Start.";
                 dash.dirty = true; wake(); dashKick?.();
               }
             }
