@@ -192,6 +192,7 @@ const pageHead = (title: string) => `<!DOCTYPE html>
   .rand input[type=number] { width: 72px; padding: 8px; font: inherit; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--fg); }
   .rand button { min-height: 36px; padding: 6px 12px; }
   button.ghost { background: transparent; color: var(--muted); border-color: var(--line); font-weight: 500; }
+  .qr { margin: 12px 0 8px; } .qr svg { background: #fff; padding: 10px; border-radius: 10px; }
   .actions { padding: 16px 0 calc(8px + env(safe-area-inset-bottom)); }
   .actions button { width: 100%; min-height: 48px; font-size: 16px; }
 </style></head>`;
@@ -327,6 +328,14 @@ const hashTools = (name: string, format: HashFormat) => `<div class="pwhash">
   </div>
 </div>`;
 
+/** Nach dem Erzeugen: Link und QR-Code für die Authenticator-App (SHA1, 6 Ziffern, 30 s – Standard der meisten Apps). */
+const totpTools = (name: string, app: string, has: boolean) => `<div class="totp" data-for="v-${esc(name)}" data-issuer="${esc(app)} (Vorschau)" hidden>
+  <p class="hint" style="margin:12px 0 8px;color:var(--fg)"><b>In der Authenticator-App einrichten</b>, bevor du speicherst – danach wird das Geheimnis nicht mehr angezeigt.</p>
+  <div class="row" style="margin-top:0"><a class="btn secondary otp-link" href="#">In Authenticator-App öffnen</a></div>
+  <div class="qr" aria-label="QR-Code für die Authenticator-App"></div>
+  <p class="hint">Am Handy: Knopf antippen. Am Rechner: QR-Code mit der App scannen.</p>
+</div>${has ? `<p class="hint" style="margin-top:8px">Schon gesetzt. Zum Neu-Einrichten: Zufallswert erzeugen, in der App einrichten, speichern.</p>` : ""}`;
+
 export type EnvPageData = {
   repo: string; token: string; vars: EnvVar[]; values: Record<string, string>; fromConfig: string[];
   exampleFound: boolean; message?: string;
@@ -346,6 +355,7 @@ export function renderEnvPage(d: EnvPageData): string {
       <input type="${v.secret ? "password" : "text"}" id="v-${esc(v.name)}" name="v:${esc(v.name)}" value="${esc(value)}" autocomplete="off" autocapitalize="off" spellcheck="false"
         placeholder="${esc(has && v.secret ? "•••••• gesetzt (leer lassen = unverändert)" : v.example ? `z. B. ${v.example}` : "")}">
       ${v.hash ? hashTools(v.name, v.hash) : v.secret ? randomTools(`v-${v.name}`, v.base32) : ""}
+      ${v.base32 ? totpTools(v.name, short(d.repo), has) : ""}
       ${has ? `<label class="inline"><input type="checkbox" name="del:${esc(v.name)}"> entfernen</label>` : ""}
     </section>`;
   };
@@ -410,6 +420,34 @@ export function renderEnvPage(d: EnvPageData): string {
       catch { input.type = "text"; input.select(); document.execCommand("copy"); }
       e.target.textContent = "kopiert ✓"; setTimeout(() => { e.target.textContent = "kopieren"; }, 1500);
     });
+  });
+  // TOTP: otpauth-Link und QR-Code, sobald ein gültiges Base32-Geheimnis im Feld steht
+  // QR-Code-Bibliothek liegt in der Factory (runner/vendor/qrcode.js, MIT): kein CDN, das Geheimnis bleibt im Browser
+  let qrLib = null;
+  const loadQr = () => qrLib || (qrLib = new Promise((ok) => {
+    if (window.qrcode) return ok(true);
+    const sc = document.createElement("script");
+    sc.src = "/vendor/qrcode.js";
+    sc.onload = () => ok(!!window.qrcode); sc.onerror = () => ok(false);
+    document.head.appendChild(sc);
+  }));
+  document.querySelectorAll(".totp").forEach((box) => {
+    const input = document.getElementById(box.dataset.for);
+    const link = box.querySelector(".otp-link");
+    const qr = box.querySelector(".qr");
+    async function update() {
+      const secret = input.value.replace(/\s/g, "").toUpperCase();
+      if (!/^[A-Z2-7]{16,}$/.test(secret)) { box.hidden = true; return; }
+      const issuer = box.dataset.issuer;
+      const url = "otpauth://totp/" + encodeURIComponent(issuer + ":admin") + "?secret=" + secret +
+        "&issuer=" + encodeURIComponent(issuer) + "&algorithm=SHA1&digits=6&period=30";
+      link.href = url;
+      box.hidden = false;
+      qr.innerHTML = "";
+      if (await loadQr()) { const q = qrcode(0, "M"); q.addData(url); q.make(); qr.innerHTML = q.createSvgTag({ cellSize: 4, margin: 2, scalable: false }); }
+      else qr.innerHTML = '<p class="hint">QR-Code nicht verfügbar. Der Knopf oben funktioniert trotzdem.</p>';
+    }
+    input.addEventListener("input", update);
   });
 })();
 </script></body></html>`;

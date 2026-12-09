@@ -2016,6 +2016,10 @@ function startDashboard(cfg: Config) {
           req.signal.addEventListener("abort", () => dashClients.delete(ctrl));
           return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" } });
         }
+        if (req.method === "GET" && url.pathname === "/vendor/qrcode.js") {
+          return new Response(Bun.file(join(FACTORY_DIR, "runner", "vendor", "qrcode.js")),
+            { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "max-age=86400" } });
+        }
         if (url.pathname === "/env") {
           const live = (() => { try { return loadConfig(); } catch { return cfg; } })();
           let repo = url.searchParams.get("repo") ?? "";
