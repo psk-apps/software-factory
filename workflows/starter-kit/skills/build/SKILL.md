@@ -15,7 +15,7 @@ If `docs/stack.md` does not exist, derive the stack from the repo (manifests, co
 
 1. Read `features/<folder>/spec.md` and `features/<folder>/design.md`
 2. Read `docs/stack.md` — the stack and conventions are **binding**. For every name under "Stack-Packs" read `/factory/workflows/starter-kit/stacks/<name>.md` (stack-specific rules).
-3. Read `features/INDEX.md` → set the feature to `In Progress`
+3. Read `features/INDEX.md` (read only: do not change it, the runner sets the status on main after the merge)
 4. Look at what exists before creating anything new: `git ls-files | head -200`, existing components, routes, API/handlers, data access, tests
 5. Read `docs/design-system.md` and `.factory/setup.json` (install, dev, checks)
 
@@ -52,7 +52,8 @@ From `design.md` → "Backend nötig?". Backend means: database, user accounts, 
 - [ ] Loading, error and empty states exist
 - [ ] Backend (if any): migrations, RLS, validation, auth checks, integration tests
 - [ ] Lint, typecheck, tests and build pass locally
-- [ ] `features/INDEX.md` status is `In Progress`
+- [ ] `features/INDEX.md` unchanged on the branch
+- [ ] Docs current: new conventions, commands or environment variables → `docs/stack.md`; changed setup or start commands → section "Lokal starten" in `README.md` and the project section of `CLAUDE.md`. Do **not** edit the feature list between `<!-- factory:features:… -->` in the README (the runner maintains it after the merge).
 - [ ] Short implementation notes added at the end of `design.md` ("Umsetzung": what was built, deviations from the plan and why)
 
 ## Commits

@@ -978,6 +978,72 @@ async function tickHub(cfg: Config, containers: Container[], slots: { free: numb
   }
 }
 
+// ---------- Feature-Karte nach dem Merge ----------
+// Feature-Branches ändern features/INDEX.md nicht (sonst Konflikte). Nach dem Merge setzt der Runner den Status
+// des Features direkt auf dem Standard-Branch auf „Merged“.
+
+/** Setzt in der Feature-Tabelle die Status-Spalte der Zeile mit dieser ID. Gibt null zurück, wenn es nichts zu ändern gibt. */
+export function setIndexStatus(index: string, id: string, status: string): string | null {
+  let changed = false;
+  const out = index.split("\n").map((line) => {
+    const cells = line.split("|");
+    // | ID | Feature | Status | Ordner |  → cells: ["", ID, Feature, Status, Ordner, ""]
+    if (cells.length < 5 || cells[1].trim().toUpperCase() !== id.toUpperCase()) return line;
+    if (cells[3].trim() === status) return line;
+    cells[3] = ` ${status} `;
+    changed = true;
+    return cells.join("|");
+  }).join("\n");
+  return changed ? out : null;
+}
+
+const FEATURES_START = "<!-- factory:features:start -->";
+const FEATURES_END = "<!-- factory:features:end -->";
+
+/** Liste der gemergten Features aus der Feature-Karte (ID, Name, Ordner). */
+export function mergedFeatures(index: string): { id: string; name: string; folder: string }[] {
+  return index.split("\n").map((l) => l.split("|").map((c) => c.trim())).filter((c) => c.length >= 5 && /^PROJ-\d+$/i.test(c[1]) && c[3] === "Merged")
+    .map((c) => ({ id: c[1].toUpperCase(), name: c[2], folder: c[4] }));
+}
+
+/** Schreibt die Funktionen-Liste zwischen die Marker der README (oder hängt einen Abschnitt an). null = keine Änderung. */
+export function readmeWithFeatures(readme: string, features: { id: string; name: string; folder: string }[]): string | null {
+  const list = features.length
+    ? features.map((f) => `- ${f.name} ([${f.id}](${f.folder.replace(/\/?$/, "/")}spec.md))`).join("\n")
+    : "_Noch keine Funktionen gemergt._";
+  const block = `${FEATURES_START}\n${list}\n${FEATURES_END}`;
+  const next = readme.includes(FEATURES_START) && readme.includes(FEATURES_END)
+    ? readme.replace(new RegExp(`${FEATURES_START}[\\s\\S]*?${FEATURES_END}`), block)
+    : `${readme.trimEnd()}\n\n## Funktionen\n\n${block}\n`;
+  return next === readme ? null : next;
+}
+
+async function updateFile(repo: string, path: string, change: (text: string) => string | null, message: string): Promise<boolean> {
+  const file = JSON.parse(await gh(["api", `repos/${repo}/contents/${path}`])) as { sha: string; content: string };
+  const next = change(Buffer.from(file.content.replace(/\s/g, ""), "base64").toString("utf8"));
+  if (!next) return false;
+  await gh(["api", "-X", "PUT", `repos/${repo}/contents/${path}`,
+    "-f", `message=${message}`, "-f", `content=${Buffer.from(next, "utf8").toString("base64")}`, "-f", `sha=${file.sha}`]);
+  return true;
+}
+
+/** Nach dem Merge: Status in der Feature-Karte auf „Merged“ und die Funktionen-Liste in der README aktualisieren. */
+async function markMerged(repo: string, issue: Issue) {
+  const id = issue.title.match(/^\s*(PROJ-\d+)\b/i)?.[1]?.toUpperCase();
+  if (!id) return;
+  try {
+    if (await updateFile(repo, "features/INDEX.md", (t) => setIndexStatus(t, id, "Merged"), `docs(${id}): Status Merged`)) {
+      log("index:merged", { repo, issue: issue.number, id });
+    }
+    const index = Buffer.from((await gh(["api", `repos/${repo}/contents/features/INDEX.md`, "--jq", ".content"])).replace(/\s/g, ""), "base64").toString("utf8");
+    if (await updateFile(repo, "README.md", (t) => readmeWithFeatures(t, mergedFeatures(index)), `docs(${id}): Funktionen in der README`)) {
+      log("readme:updated", { repo, issue: issue.number, id });
+    }
+  } catch (e) {
+    log("index:error", { repo, issue: issue.number, error: String(e) }); // z. B. keine INDEX.md im Repo
+  }
+}
+
 // ---------- Freigabe per Kommentar und Konflikte ----------
 // Im Status Review: Ein Kommentar wie `/merge` oder „passt“ gibt den PR frei, die Factory mergt ihn.
 // Hat der PR Konflikte mit main, löst ein Bau-Lauf sie (auch ohne Freigabe), danach folgen Abnahme und ggf. der Merge.
@@ -1130,6 +1196,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (await findPr(repo, issue.number, "merged")) {
       mergedNow = true;
       await setStage(repo, issue, "done");
+      await markMerged(repo, issue);
       await syncBoard(cfg, issue.url, "done");
       rmSync(jobDir(cfg, repo, issue.number), { recursive: true, force: true });
       rmSync(scenarioDir(cfg, repo, issue.number), { recursive: true, force: true });

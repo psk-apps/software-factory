@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
 import {
-  appRepoName, buildPrompt, isApproval, isBugReport, needsSpec, verifySignature, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
+  appRepoName, buildPrompt, isApproval, mergedFeatures, readmeWithFeatures, setIndexStatus, isBugReport, needsSpec, verifySignature, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
   requestedAppName, reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
@@ -425,4 +425,29 @@ test("Webhook nur mit gültiger Signatur", () => {
   assert.equal(verifySignature("geheim", body + " ", sig), false);
   assert.equal(verifySignature("geheim", body, null), false);
   assert.equal(verifySignature("", body, sig), false);
+});
+
+// ---------- Feature-Karte ----------
+
+test("Status in der Feature-Tabelle setzen", () => {
+  const index = "# Features\n\n| ID | Feature | Status | Ordner |\n|----|---------|--------|--------|\n| PROJ-1 | A | In Review | features/PROJ-1-a/ |\n| PROJ-12 | B | Planned | features/PROJ-12-b/ |\n";
+  const next = setIndexStatus(index, "PROJ-1", "Merged")!;
+  assert.ok(next.includes("| PROJ-1 | A | Merged | features/PROJ-1-a/ |"));
+  assert.ok(next.includes("| PROJ-12 | B | Planned |"));
+  assert.equal(setIndexStatus(next, "PROJ-1", "Merged"), null);
+  assert.equal(setIndexStatus(index, "PROJ-9", "Merged"), null);
+});
+
+test("README: Funktionen-Liste aus gemergten Features", () => {
+  const index = "| ID | Feature | Status | Ordner |\n|--|--|--|--|\n| PROJ-1 | Artikel erfassen | Merged | features/PROJ-1-a/ |\n| PROJ-2 | Speichern | Planned | features/PROJ-2-b/ |\n";
+  const f = mergedFeatures(index);
+  assert.deepEqual(f, [{ id: "PROJ-1", name: "Artikel erfassen", folder: "features/PROJ-1-a/" }]);
+  const neu = readmeWithFeatures("# App\n\nText", f)!;
+  assert.ok(neu.includes("## Funktionen"));
+  assert.ok(neu.includes("- Artikel erfassen ([PROJ-1](features/PROJ-1-a/spec.md))"));
+  const mitMarkern = "# App\n\n## Funktionen\n\n<!-- factory:features:start -->\nalt\n<!-- factory:features:end -->\n\n## Lokal starten\n";
+  const ersetzt = readmeWithFeatures(mitMarkern, f)!;
+  assert.ok(!ersetzt.includes("alt"));
+  assert.ok(ersetzt.includes("## Lokal starten"));
+  assert.equal(readmeWithFeatures(ersetzt, f), null);
 });

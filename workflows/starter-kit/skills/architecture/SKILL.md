@@ -36,5 +36,5 @@ Use [template.md](template.md):
 - **Decision Log** with alternative considered + trade-off
 
 ## After Saving
-- `features/INDEX.md` status → `Architected`
+- Do **not** change `features/INDEX.md` (the runner sets the status on main after the merge; editing it on the branch causes merge conflicts)
 - Commit: `docs(<PROJ-ID>): Architektur für <name> (#<issue-nr>)`
