@@ -793,3 +793,15 @@ test("Umgebung: TOTP-Feld bietet Einrichtung in der Authenticator-App", async ()
   assert.ok(!html.includes('data-for="v-SECRET_KEY" data-issuer'), "nur bei TOTP");
   assert.ok(html.includes("otpauth://totp/"));
 });
+
+test("Feature-ID eines Issues: Titel, Spec-Pfad oder PR", async () => {
+  const { featureIdOf, setFactoryLogin } = await import("./main.ts");
+  setFactoryLogin("alex");
+  const fc = (body: string) => ({ body, author: { login: "alex" }, url: "" }) as any;
+  assert.equal(featureIdOf({ title: "PROJ-8: Verwaltung mobil" }), "PROJ-8");
+  const noTitle = { title: "Menü ausblenden", body: "", comments: [fc("<!-- software-factory:new:spec -->\nSpec: features/PROJ-7-menue-tap-schliessen/spec.md")] };
+  assert.equal(featureIdOf(noTitle), "PROJ-7", "aus der Meldung „Spec angelegt“");
+  assert.equal(featureIdOf({ title: "x" }, { title: "feat(PROJ-6): Textschatten" }), "PROJ-6", "aus dem PR-Titel");
+  assert.equal(featureIdOf({ title: "x" }, { headRefName: "factory/9" }), null);
+  assert.equal(featureIdOf({ title: "Fix NOPROJ-3" }), null);
+});

@@ -1412,9 +1412,24 @@ async function updateFile(repo: string, path: string, change: (text: string) => 
 }
 
 /** Nach dem Merge: Status in der Feature-Karte auf „Merged“ und die Funktionen-Liste in der README aktualisieren. */
-async function markMerged(repo: string, issue: Issue) {
-  const id = issue.title.match(/^\s*(PROJ-\d+)\b/i)?.[1]?.toUpperCase();
-  if (!id) return;
+/** Feature-ID eines Issues: aus dem Titel, sonst aus dem Spec-Pfad („Spec: features/PROJ-7-…/spec.md“),
+ *  sonst aus dem Titel oder Branch des gemergten PRs. Der Titel allein reicht nicht: Issues, die Nutzer ohne „PROJ-x:“ anlegen,
+ *  werden nicht immer umbenannt. */
+export function featureIdOf(issue: { title: string; body?: string; comments?: Comment[] }, pr?: { title?: string; headRefName?: string }, cfg?: Config): string | null {
+  const id = (t?: string) => t?.match(/(?:^|[^A-Za-z0-9])(PROJ-\d+)\b/i)?.[1]?.toUpperCase() ?? null;
+  const fromTitle = issue.title.match(/^\s*(PROJ-\d+)\b/i)?.[1]?.toUpperCase();
+  if (fromTitle) return fromTitle;
+  const texts = [issue.body ?? "", ...(issue.comments ?? []).filter((c) => isFactoryComment(c) || (cfg ? isTrusted(cfg, loginOf(c)) : false)).map((c) => c.body)];
+  let spec: string | null = null;
+  for (const t of texts) for (const m of t.matchAll(/^\s*Spec:\s*(\S+\.md)\s*$/gm)) spec = m[1];
+  return id(spec?.split("/").find((part) => /^PROJ-\d+/i.test(part))) ?? id(pr?.title) ?? id(pr?.headRefName);
+}
+
+async function markMerged(repo: string, issue: Issue, cfg?: Config) {
+  let pr: { title?: string; headRefName?: string } | undefined;
+  try { pr = JSON.parse(await gh(["pr", "list", "-R", repo, "--head", `factory/${issue.number}`, "--state", "merged", "--json", "title,headRefName"]))[0]; } catch {}
+  const id = featureIdOf(issue, pr, cfg);
+  if (!id) { log("index:no-id", { repo, issue: issue.number, title: issue.title }); return; }
   try {
     if (await updateFile(repo, "features/INDEX.md", (t) => setIndexStatus(t, id, "Merged"), `docs(${id}): Status Merged`)) {
       log("index:merged", { repo, issue: issue.number, id });
@@ -1648,7 +1663,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (await findPr(repo, issue.number, "merged")) {
       mergedNow = true;
       await setStage(repo, issue, "done");
-      await markMerged(repo, issue);
+      await markMerged(repo, issue, cfg);
       await syncBoard(cfg, issue.url, "done");
       rmSync(jobDir(cfg, repo, issue.number), { recursive: true, force: true });
       rmSync(scenarioDir(cfg, repo, issue.number), { recursive: true, force: true });
