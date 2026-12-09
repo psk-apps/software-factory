@@ -5,9 +5,9 @@
 
 import {
   appendFileSync, closeSync, constants, existsSync, fchownSync, fstatSync, mkdirSync, openSync, readFileSync, readSync,
-  rmSync, statSync, writeFileSync, writeSync, chownSync,
+  rmSync, statSync, writeFileSync, writeSync, chownSync, realpathSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 export type Config = {
@@ -679,7 +679,7 @@ let caddyHash: string | null = null;
 let caddyFresh = false; // Caddy einmal pro Runner-Start neu aufsetzen (Konfiguration kann sich geändert haben)
 const previewNoticePosted = new Set<string>();
 
-type Preview = { name: string; repo: string; issue: number; sha: string; slot: number; running: boolean };
+type Preview = { name: string; repo: string; issue: number; sha: string; slot: number; running: boolean; compose?: string };
 
 async function listPreviews(): Promise<Preview[]> {
   const names = (await docker(["ps", "-a", "--filter", "label=sf.preview=1", "--format", "{{.Names}}"])).split("\n").filter(Boolean);
@@ -687,7 +687,7 @@ async function listPreviews(): Promise<Preview[]> {
   for (const name of names) {
     const info = JSON.parse(await docker(["inspect", name]))[0];
     const l = info.Config.Labels;
-    result.push({ name, repo: l["sf.repo"], issue: Number(l["sf.issue"]), sha: l["sf.sha"], slot: Number(l["sf.slot"]), running: info.State.Running });
+    result.push({ name, repo: l["sf.repo"], issue: Number(l["sf.issue"]), sha: l["sf.sha"], slot: Number(l["sf.slot"]), running: info.State.Running, compose: l["sf.compose"] || undefined });
   }
   return result;
 }
@@ -765,6 +765,108 @@ export function readmeWithPreview(readme: string, link: string): string | null {
   return next === readme ? null : next;
 }
 
+// ---------- Vorschau mit docker compose ----------
+// Hat ein Projekt eine docker-compose.yml (z. B. Frontend + Backend), startet die Vorschau genau diese:
+// Ports und Umgebungsvariablen (z. B. BACKEND_URL=http://backend:5000) kommen aus dem Projekt.
+// Konvention: Der Dienst, der nach außen geht, veröffentlicht "${APP_PORT:-8080}:<port>", alle anderen nichts.
+// Die Datei stammt aus dem Repo, also prüft der Runner sie vorher: nichts, womit ein Container an die VM käme.
+
+const COMPOSE_FILES = ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"];
+const composeStarting = new Set<string>();
+const composeRejected = new Set<string>();
+
+/** Liegt der Pfad (nach Auflösen von Links) innerhalb des Projektordners? */
+function insideProject(path: string, projectDir: string): boolean {
+  const real = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
+  const root = real(projectDir);
+  const target = real(resolve(projectDir, path));
+  return target === root || target.startsWith(root + sep);
+}
+
+/** Probleme einer mit `docker compose config --format json` aufgelösten Konfiguration. Leer = in Ordnung. */
+export function composeProblems(config: any, projectDir: string, appPort: number): { problems: string[]; entry: string | null } {
+  const problems: string[] = [];
+  let entry: string | null = null;
+  for (const [name, svc] of Object.entries<any>(config.services ?? {})) {
+    const p = (msg: string) => problems.push(`${name}: ${msg}`);
+    if (svc.privileged) p("privileged ist nicht erlaubt");
+    for (const key of ["network_mode", "pid", "ipc", "userns_mode", "cgroup_parent", "runtime", "uts"]) {
+      if (svc[key] && !(key === "network_mode" && /^(bridge|none|default)$/.test(svc[key]))) p(`${key}: ${svc[key]} ist nicht erlaubt`);
+    }
+    for (const key of ["cap_add", "devices", "security_opt", "device_cgroup_rules", "sysctls"]) {
+      if (svc[key] && (Array.isArray(svc[key]) ? svc[key].length : Object.keys(svc[key]).length)) p(`${key} ist nicht erlaubt`);
+    }
+    for (const v of svc.volumes ?? []) {
+      if (v.type === "bind" && !insideProject(v.source, projectDir)) p(`Ordner außerhalb des Projekts eingebunden: ${v.source}`);
+      if (v.type === "npipe" || v.type === "cluster") p(`Volume-Typ ${v.type} ist nicht erlaubt`);
+    }
+    for (const f of [svc.env_file ?? []].flat()) {
+      const path = typeof f === "string" ? f : f?.path;
+      if (path && !insideProject(path, projectDir)) p(`env_file außerhalb des Projekts: ${path}`);
+    }
+    if (svc.build) {
+      const ctx = typeof svc.build === "string" ? svc.build : svc.build.context;
+      if (ctx && !/^[a-z]+:\/\//i.test(ctx) && !insideProject(ctx, projectDir)) p(`Build-Kontext außerhalb des Projekts: ${ctx}`);
+      if (svc.build.additional_contexts && Object.keys(svc.build.additional_contexts).length) p("build.additional_contexts ist nicht erlaubt");
+      if (svc.build.network && svc.build.network !== "default") p(`build.network ${svc.build.network} ist nicht erlaubt`);
+    }
+    for (const port of svc.ports ?? []) {
+      if (Number(port.published) === appPort && port.host_ip === "127.0.0.1") { entry = entry ?? name; continue; }
+      if (port.published) p(`veröffentlicht Port ${port.published}; nur der Dienst nach außen darf "\${APP_PORT:-8080}:<port>" veröffentlichen`);
+    }
+  }
+  for (const [kind, items] of [["volumes", config.volumes], ["secrets", config.secrets], ["configs", config.configs]] as const) {
+    for (const [name, def] of Object.entries<any>(items ?? {})) {
+      if (kind === "volumes" && def?.driver_opts && Object.keys(def.driver_opts).length) problems.push(`Volume ${name}: driver_opts sind nicht erlaubt`);
+      if (kind !== "volumes" && def?.file && !insideProject(def.file, projectDir)) problems.push(`${kind} ${name}: Datei außerhalb des Projekts`);
+      if (kind !== "volumes" && def?.environment) problems.push(`${kind} ${name}: Werte aus der Umgebung des Servers sind nicht erlaubt`);
+    }
+  }
+  if (!entry && !problems.length) problems.push('Kein Dienst veröffentlicht "${APP_PORT:-8080}:<port>"');
+  return { problems, entry };
+}
+
+/** Startet eine Compose-Vorschau im Hintergrund (Bauen dauert). Gibt eine Fehlermeldung zurück oder null. */
+async function startComposePreview(cfg: Config, repo: string, issueNr: number, sha: string, slot: number, project: string, file: string): Promise<string | null> {
+  const env = { APP_PORT: `127.0.0.1:${INTERNAL_PORT(slot)}`, COMPOSE_PROJECT_NAME: project };
+  const dir = dirname(file);
+  let config: any;
+  try { config = JSON.parse(await docker(["compose", "-f", file, "-p", project, "config", "--no-env-resolution", "--format", "json"], env)); }
+  catch (e) { return `docker compose config: ${String(e).slice(0, 500)}`; }
+  const { problems, entry } = composeProblems(config, dir, INTERNAL_PORT(slot));
+  if (problems.length) return problems.join("\n");
+  // Grenzen für jeden Dienst, Kennzeichen am Dienst nach außen (darüber findet der Runner die Vorschau wieder)
+  const override = { services: Object.fromEntries(Object.keys(config.services).map((name) => [name, {
+    mem_limit: cfg.preview?.memory ?? "1500m", pids_limit: 1024,
+    labels: name === entry
+      ? { "sf.preview": "1", "sf.repo": repo, "sf.issue": String(issueNr), "sf.sha": sha, "sf.slot": String(slot), "sf.compose": project }
+      : { "sf.compose": project },
+  }])) };
+  const overrideFile = join(dirname(dir), "factory.override.json");
+  writeFileSync(overrideFile, JSON.stringify(override, null, 2));
+  composeStarting.add(project);
+  log("preview:compose-building", { repo, issue: issueNr, project, services: Object.keys(config.services) });
+  docker(["compose", "-f", file, "-f", overrideFile, "-p", project, "up", "-d", "--build", "--remove-orphans"], env, 30 * 60_000)
+    .then(() => log("preview:compose-up", { repo, issue: issueNr, project }))
+    .catch(async (e) => {
+      // Nicht bei jedem Durchlauf neu bauen: erst mit einem neuen Stand wieder versuchen
+      composeRejected.add(`${project}@${sha}`);
+      log("preview:compose-error", { repo, issue: issueNr, project, error: String(e).slice(0, 1500) });
+      const detail = redact(String(e)).replace(/```/g, "'''").slice(-1500);
+      if (issueNr) await comment(repo, issueNr, "preview-rejected",
+        "### ⚠️ Vorschau konnte nicht gebaut werden\n\n```\n" + detail + "\n```\n\n_Mit einem neuen Stand im PR versucht die Factory es erneut._").catch(() => {});
+    })
+    .finally(() => composeStarting.delete(project));
+  return null;
+}
+
+/** Vorschau stoppen: einzelner Container oder ganzes Compose-Projekt. */
+async function stopPreview(cfg: Config, p: Preview) {
+  if (p.compose) await docker(["compose", "-p", p.compose, "down", "-v", "--remove-orphans", "--rmi", "local"], undefined, 5 * 60_000).catch(() => {});
+  else await docker(["rm", "-f", p.name]).catch(() => {});
+  rmSync(previewDir(cfg, p.compose ?? p.name), { recursive: true, force: true });
+}
+
 /** Startet/aktualisiert Vorschauen für offene Factory-PRs und räumt alte weg. */
 async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
   if (!cfg.preview) return;
@@ -792,8 +894,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
   for (const p of previews) {
     const w = wanted.get(p.issue);
     if (!w || w.sha !== p.sha || !p.running) {
-      await docker(["rm", "-f", p.name]).catch(() => {});
-      rmSync(previewDir(cfg, p.name), { recursive: true, force: true });
+      await stopPreview(cfg, p);
       log("preview:stopped", { repo, issue: p.issue, reason: !w ? (p.issue === 0 ? "main-Vorschau aus" : "kein offener PR") : w.sha !== p.sha ? "neuer Stand" : "abgestürzt" });
       changed = true;
     }
@@ -804,6 +905,9 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
 
   for (const [issueNr, pr] of wanted) {
     if (previews.some((p) => p.issue === issueNr)) continue;
+    const projectName = `sf-preview-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}-${issueNr === 0 ? "main" : issueNr}`;
+    if (composeStarting.has(projectName)) continue;                       // wird gerade gebaut
+    if (composeRejected.has(`${projectName}@${pr.sha}`)) continue;        // dieser Stand wurde schon abgelehnt
     const slot = issueNr === 0 ? mainSlot(cfg, repo) : Array.from({ length: max }, (_, i) => i + 1).find((s) => !usedSlots.has(s));
     if (!slot) { log("preview:no-slot", { repo, issue: issueNr }); continue; }
     usedSlots.add(slot);
@@ -820,7 +924,21 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
       "-v", `${src}:/src`, "--entrypoint", "bash", image, "-c",
       `gh auth setup-git >/dev/null && gh repo clone "$REPO" /src/app -- --quiet --depth 1 --branch "$BRANCH"`], { GH_TOKEN: ghToken });
 
-    // 2. … und die App ohne jegliche Zugangsdaten starten
+    // 2a. Projekt mit docker compose: genau so starten wie im Deployment (geprüft, ohne Zugangsdaten)
+    const composeFile = COMPOSE_FILES.map((f) => join(src, "app", f)).find((f) => existsSync(f) && statSync(f).isFile());
+    if (composeFile) {
+      const error = await startComposePreview(cfg, repo, issueNr, pr.sha, slot, name, composeFile);
+      if (error) {
+        composeRejected.add(`${name}@${pr.sha}`);
+        log("preview:compose-rejected", { repo, issue: issueNr, error });
+        if (issueNr) await comment(repo, issueNr, "preview-rejected",
+          `### ⚠️ Vorschau nicht gestartet\n\nDie \`${composeFile.split("/").pop()}\` kann die Factory so nicht als Vorschau starten:\n\n\`\`\`\n${redact(error).slice(0, 1500)}\n\`\`\`\n\n_Mit einem neuen Stand im PR versucht sie es erneut._`);
+      }
+      changed = true;
+      continue;
+    }
+
+    // 2b. … sonst die App ohne jegliche Zugangsdaten mit preview aus .factory/setup.json starten
     await docker(["run", "-d", "--name", name,
       "--label", "sf.preview=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issueNr}`,
       "--label", `sf.sha=${pr.sha}`, "--label", `sf.slot=${slot}`,
