@@ -691,6 +691,14 @@ async function listPreviews(): Promise<Preview[]> {
   return result;
 }
 
+/** Antwortet die App der Vorschau schon? (direkt auf dem internen Port, ohne Caddy und Passwort) */
+export async function previewReady(slot: number): Promise<boolean> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${INTERNAL_PORT(slot)}/`, { signal: AbortSignal.timeout(3000), redirect: "manual" });
+    return res.status < 500;
+  } catch { return false; }
+}
+
 export const previewLink = (cfg: Config, slot: number) =>
   cfg.preview?.domain ? `https://${cfg.preview.domain}:${PREVIEW_PORT(slot)}` : `http://${cfg.preview?.host}:${PREVIEW_PORT(slot)}`;
 
@@ -779,23 +787,25 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
 
   }
 
-  // Link im PR und im Issue: posten, wenn noch keiner da ist oder sich der Port geändert hat (auch für schon laufende Vorschauen)
-  const hasLink = (comments: Comment[], link: string) => {
+  // Link im PR und im Issue: erst posten, wenn die App wirklich antwortet, und erneut bei jedem neuen Stand
+  const hasNotice = (comments: Comment[], link: string, sha: string) => {
     const last = [...comments].reverse().find((c) => isFactoryComment(c) && c.body.includes(`${MARK}preview -->`))?.body ?? "";
-    return new RegExp(`${link.replace(/[.:/]/g, "\\$&")}(?!\\d)`).test(last);
+    return new RegExp(`${link.replace(/[.:/]/g, "\\$&")}(?!\\d)`).test(last) && last.includes(sha.slice(0, 7));
   };
   for (const p of (await listPreviews()).filter((p) => p.repo === repo && p.running)) {
     const pr = wanted.get(p.issue);
     if (!pr) continue;
     const link = previewLink(cfg, p.slot);
-    const key = `${repo}#${pr.number}@${link}`;
+    const key = `${repo}#${pr.number}@${link}@${p.sha}`;
     if (previewNoticePosted.has(key)) continue;
-    const text = `### 🔍 Vorschau zum Durchklicken\n\n${link}/\n\nLogin: \`factory\` · Passwort: steht in \`/etc/software-factory/config.json\` auf dem Server.\n\n_Die Vorschau braucht nach jedem neuen Stand 1–2 Minuten zum Starten. Nach Merge oder Schließen des PRs wird sie entfernt._`;
+    if (!(await previewReady(p.slot))) continue; // App baut noch: nächster Durchlauf
+    const text = `### 🔍 Vorschau läuft\n\n${link}/\n\nStand \`${p.sha.slice(0, 7)}\` · Login: \`factory\` · Passwort: steht in \`/etc/software-factory/config.json\` auf dem Server.\n\n_Nach Merge oder Schließen des PRs wird sie entfernt._`;
     const prComments = JSON.parse(await gh(["pr", "view", String(pr.number), "-R", repo, "--json", "comments"])).comments as Comment[];
-    if (!hasLink(prComments, link)) await gh(["pr", "comment", String(pr.number), "-R", repo, "--body-file", "-"], `${MARK}preview -->\n${text}`);
+    if (!hasNotice(prComments, link, p.sha)) await gh(["pr", "comment", String(pr.number), "-R", repo, "--body-file", "-"], `${MARK}preview -->\n${text}`);
     const issue = issues.find((i) => i.number === p.issue);
-    if (issue && !hasLink(issue.comments, link)) await comment(repo, p.issue, "preview", `${text}\n\nPull Request: ${pr.url}`);
+    if (issue && !hasNotice(issue.comments, link, p.sha)) await comment(repo, p.issue, "preview", `${text}\n\nPull Request: ${pr.url}`);
     previewNoticePosted.add(key);
+    log("preview:ready", { repo, issue: p.issue, url: link, sha: p.sha.slice(0, 7) });
   }
   if (changed) await writeCaddy(cfg, await listPreviews());
 }
