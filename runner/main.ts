@@ -8,7 +8,8 @@ import {
   rmSync, statSync, writeFileSync, writeSync, chownSync, realpathSync,
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { esc, renderDashboard, type DashData, type DashItem, type DashPreview, type DashRepo } from "./dashboard.ts";
 
 export type Config = {
   repos: string[];
@@ -44,6 +45,8 @@ export type Config = {
   timeZone?: string;
   /** Wie die Factory auf deine Freigabe (`/merge` im Issue) mergt. Standard: squash */
   mergeMethod?: "squash" | "merge" | "rebase";
+  /** Dashboard auf Port 4000 (hinter Caddy mit Passwort); läuft automatisch, wenn preview gesetzt ist. port = interner Port. */
+  dashboard?: { enabled?: boolean; port?: number };
   /** GitHub-Webhook: weckt den Runner sofort bei neuen Issues und Kommentaren (Abfrage bleibt als Rückfall). */
   webhook?: { secret: string; port?: number; host?: string; path?: string };
 };
@@ -721,6 +724,8 @@ export function caddyConfig(cfg: Config, slots: number[], hash: string): string 
   const global = domain ? `{\n  admin localhost:2019\n}` : `{\n  auto_https off\n  admin localhost:2019\n}`;
   const blocks = slots.map((slot) =>
     `${domain ? `${domain}:${PREVIEW_PORT(slot)}` : `:${PREVIEW_PORT(slot)}`} {\n  basic_auth {\n    factory ${hash}\n  }\n  reverse_proxy 127.0.0.1:${INTERNAL_PORT(slot)}\n}`);
+  // Dashboard auf festem Port
+  blocks.unshift(`${domain ? `${domain}:4000` : ":4000"} {\n  basic_auth {\n    factory ${hash}\n  }\n  reverse_proxy 127.0.0.1:${cfg.dashboard?.port ?? 8788}\n}`);
   if (domain) blocks.unshift(`${domain} {\n  respond "Software Factory: Vorschauen laufen auf eigenen Ports." 200\n}`);
   return `${global}\n\n${blocks.join("\n\n")}\n`;
 }
@@ -1690,7 +1695,8 @@ async function tick(cfg: Config) {
   }
 
   // Ein fehlerhaftes Repo darf die anderen nicht blockieren
-  for (const repo of effectiveRepos(cfg, await discoverRepos(cfg))) {
+  const allRepos = effectiveRepos(cfg, await discoverRepos(cfg));
+  for (const repo of allRepos) {
     try {
       if (cfg.org) await ensureRepo(cfg, repo);
       await tickRepo(cfg, repo, containers, slots);
@@ -1702,7 +1708,122 @@ async function tick(cfg: Config) {
     }
   }
 
+  await refreshDashboard(cfg, allRepos).catch((e) => log("dashboard:error", { error: String(e) }));
+
   await maybeImprove(cfg, slots.free).catch((e) => log("improve:error", { error: String(e) }));
+}
+
+// ---------- Dashboard ----------
+// Eine Seite auf festem Port (4000, hinter Caddy mit Passwort): laufende Vorschauen, alle Repos mit offenen PRs und
+// Issues, Start/Stopp der Vorschau von main. Die GitHub-Daten werden höchstens alle 2 Minuten neu geholt.
+
+const DASH_PORT = 4000;
+const DASH_TOKEN = randomBytes(16).toString("hex");
+type DashRepoData = { url: string; prs: (DashItem & { head: string })[]; issues: DashItem[]; previewIssue?: DashItem };
+const dash = { at: 0, dirty: true, repos: new Map<string, DashRepoData>(), hubIssues: [] as DashItem[], message: "", messageAt: 0 };
+
+async function refreshDashboard(cfg: Config, repos: string[]) {
+  if (!cfg.dashboard?.enabled && !cfg.preview) return;
+  if (!dash.dirty && Date.now() - dash.at < 120_000) return;
+  dash.dirty = false;
+  dash.at = Date.now();
+  const next = new Map<string, DashRepoData>();
+  for (const repo of repos) {
+    try {
+      const issues = JSON.parse(await gh(["issue", "list", "-R", repo, "--state", "open", "--json", "number,title,url,labels", "--limit", "50"])) as Issue[];
+      const prs = JSON.parse(await gh(["pr", "list", "-R", repo, "--state", "open", "--json", "number,title,url,headRefName", "--limit", "30"])) as { number: number; title: string; url: string; headRefName: string }[];
+      const preview = issues.find((i) => i.labels.some((l) => l.name === "preview"));
+      next.set(repo, {
+        url: `https://github.com/${repo}`,
+        issues: issues.filter((i) => i !== preview).map((i) => ({ number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? undefined })),
+        prs: prs.map((p) => ({ number: p.number, title: p.title, url: p.url, head: p.headRefName })),
+        previewIssue: preview ? { number: preview.number, title: preview.title, url: preview.url } : undefined,
+      });
+    } catch (e) { log("dashboard:error", { repo, error: String(e) }); }
+  }
+  dash.repos = next;
+  if (cfg.hub) {
+    try {
+      const hubIssues = JSON.parse(await gh(["issue", "list", "-R", cfg.hub.repo, "--label", NEW_APP_LABEL[0], "--state", "open", "--json", "number,title,url,labels", "--limit", "30"])) as Issue[];
+      dash.hubIssues = hubIssues.map((i) => ({ number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? undefined }));
+    } catch (e) { log("dashboard:error", { repo: cfg.hub.repo, error: String(e) }); }
+  }
+}
+
+async function dashboardData(cfg: Config): Promise<DashData> {
+  const previews = await listPreviews();
+  const ready = await Promise.all(previews.map((p) => p.running ? previewReady(p.slot) : Promise.resolve(false)));
+  const onDemand = cfg.preview?.main === "on-demand";
+  const items: DashPreview[] = previews.map((p, i): DashPreview => {
+    const r = dash.repos.get(p.repo);
+    const link = previewLink(cfg, p.slot);
+    if (p.issue === 0) {
+      return { repo: p.repo, kind: "main", issue: r?.previewIssue?.number ?? 0, link, sha: p.sha, ready: ready[i],
+        issueUrl: r?.previewIssue?.url, stoppable: onDemand && !!r?.previewIssue };
+    }
+    const pr = r?.prs.find((x) => x.head === `factory/${p.issue}`);
+    return { repo: p.repo, kind: "pr", issue: p.issue, link, sha: p.sha, ready: ready[i], title: pr?.title,
+      prUrl: pr?.url, issueUrl: `https://github.com/${p.repo}/issues/${p.issue}` };
+  }).sort((x, y) => x.repo.localeCompare(y.repo) || x.issue - y.issue);
+  const repos: DashRepo[] = [...dash.repos.entries()].sort(([x], [y]) => x.localeCompare(y)).map(([repo, r]): DashRepo => {
+    const main = items.find((p) => p.repo === repo && p.kind === "main");
+    return {
+      repo, url: r.url, prs: r.prs, issues: r.issues, previewIssue: r.previewIssue,
+      mainLink: main?.ready ? main.link : undefined,
+      mainMode: cfg.preview?.main === true || (main && !r.previewIssue) ? "always" : onDemand ? "on-demand" : "off",
+    };
+  });
+  return {
+    updatedAt: new Intl.DateTimeFormat("de-DE", { timeZone: cfg.timeZone ?? "Europe/Berlin", dateStyle: "short", timeStyle: "medium" }).format(new Date()),
+    previews: items, repos, token: DASH_TOKEN,
+    hub: cfg.hub ? { repo: cfg.hub.repo, url: `https://github.com/${cfg.hub.repo}`, issues: dash.hubIssues } : undefined,
+    board: cfg.project ? `https://github.com/${cfg.project.owner.includes("/") ? cfg.project.owner : `orgs/${cfg.project.owner}`}/projects/${cfg.project.number}` : undefined,
+    message: Date.now() - dash.messageAt < 120_000 ? dash.message : undefined,
+  };
+}
+
+function startDashboard(cfg: Config) {
+  if (!cfg.preview) return;
+  const port = cfg.dashboard?.port ?? 8788;
+  const back = (msg: string) => { dash.message = msg; dash.messageAt = Date.now(); return new Response(null, { status: 303, headers: { location: "/" } }); };
+  Bun.serve({
+    hostname: "127.0.0.1", port,
+    async fetch(req) {
+      const url = new URL(req.url);
+      try {
+        if (req.method === "GET" && url.pathname === "/") {
+          return new Response(renderDashboard(await dashboardData(cfg)), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+        }
+        if (req.method === "POST" && (url.pathname === "/preview/start" || url.pathname === "/preview/stop")) {
+          const form = await req.formData();
+          if (form.get("token") !== DASH_TOKEN) return back("Sitzung abgelaufen, bitte erneut versuchen.");
+          const repo = String(form.get("repo") ?? "");
+          if (!dash.repos.has(repo)) return new Response("unbekanntes Repo", { status: 400 });
+          if (url.pathname === "/preview/start") {
+            if (cfg.preview?.main !== "on-demand") return back("Vorschau bei Bedarf ist nicht eingeschaltet (preview.main = on-demand).");
+            if (dash.repos.get(repo)?.previewIssue) return back("Für dieses Repo läuft schon eine Vorschau.");
+            const issueUrl = (await gh(["issue", "create", "-R", repo, "--title", "Vorschau von main", "--label", "preview",
+              "--body", "Gestartet über das Dashboard der Software Factory. Issue schließen beendet die Vorschau."])).trim();
+            log("dashboard:preview-start", { repo, issue: issueUrl });
+            dash.dirty = true; wake();
+            return back(`Vorschau für <b>${esc(repo)}</b> wird gebaut (1–2 Minuten): <a href="${esc(issueUrl)}" target="_blank" rel="noopener">Issue</a>`);
+          }
+          const n = Number(form.get("issue"));
+          const issue = JSON.parse(await gh(["issue", "view", String(n), "-R", repo, "--json", "labels,state"])) as { labels: { name: string }[]; state: string };
+          if (!Number.isInteger(n) || !issue.labels.some((l) => l.name === "preview")) return new Response("kein Vorschau-Issue", { status: 400 });
+          await gh(["issue", "close", String(n), "-R", repo, "--comment", "Über das Dashboard beendet."]);
+          log("dashboard:preview-stop", { repo, issue: n });
+          dash.dirty = true; wake();
+          return back(`Vorschau für <b>${esc(repo)}</b> wird beendet.`);
+        }
+        return new Response("not found", { status: 404 });
+      } catch (e) {
+        log("dashboard:error", { error: String(e) });
+        return new Response("Fehler: " + esc(String(e)).slice(0, 500), { status: 500 });
+      }
+    },
+  });
+  log("dashboard:listening", { port, url: `${cfg.preview.domain ? "https" : "http"}://${cfg.preview.domain ?? cfg.preview.host}:${DASH_PORT}/` });
 }
 
 // ---------- Webhook: sofort reagieren statt auf die nächste Abfrage zu warten ----------
@@ -1748,7 +1869,7 @@ function startWebhook(cfg: Config) {
         return new Response("invalid signature", { status: 401 });
       }
       const event = req.headers.get("x-github-event") ?? "";
-      if (WAKE_EVENTS.has(event)) wake();
+      if (WAKE_EVENTS.has(event)) { dash.dirty = true; wake(); }
       return new Response("ok", { status: 202 });
     },
   });
@@ -1794,6 +1915,7 @@ async function main() {
     webhook: cfg.webhook?.secret ? "an" : "aus",
   });
   startWebhook(cfg);
+  startDashboard(cfg);
   while (true) {
     try {
       cfg = loadConfig();
