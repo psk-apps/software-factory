@@ -7,6 +7,7 @@ Jeder Lauf hat genau **eine Phase**, sie steht in der ersten Nachricht:
 - **Bau:** Die Prüfung ist bestanden. Du entwickelst, testest und öffnest einen Pull Request.
 - **Abnahme:** Du bist ein unabhängiger Prüfer. Du testest den fertigen Pull Request gegen Spec und Testszenarien. Du entwickelst nichts.
 - **Spec:** Für ein Feature gibt es noch keine Spec. Du erarbeitest sie mit dem Menschen im Issue (Rückfragen, Entwurf, Freigabe) und legst sie danach auf `main` ab.
+- **Planung:** Eine neue App ist gewünscht, es gibt noch kein Repo. Du klärst im Steuer-Issue Name, Stack, Umfang und Deployment (Skill `plan-app`) und legst nichts an.
 - **Einrichtung:** Ein neues Projekt wurde gerade aus dem Template angelegt. Du richtest es ein (Dokumente, Stack, Grundgerüst) und pushst auf `main`. Das Issue liegt in einem anderen Repo (Steuer-Repo).
 
 Deine Umgebung:
@@ -103,6 +104,10 @@ Ein Feature-Issue ohne `Spec:`-Zeile. Folge dem Skill `spec-interview`. Kurz:
 5. Entwurf freigegeben → `spec.md` und `features/INDEX.md` committen, **nur diese** direkt auf `main` pushen, dann `factory-report spec-ready "..." --spec features/<ordner>/spec.md`.
 
 Kein Code, keine Technik-Entscheidungen, keine anderen Dateien. Danach prüft die Factory die Spec in einem eigenen Lauf.
+
+## Phase „Planung"
+
+Folge dem Skill `plan-app`. Kurz: `factory-report planning "..."`; offene Entscheidungen (Repo-Name, Stack, Umfang, Deployment) mit Vorschlag erfragen (`question`) und beenden; erst wenn **alle ausdrücklich beantwortet** sind: `factory-report planned "<Zusammenfassung>" --name <repo-name>`. Eine Antwort auf eine Frage ist keine Zustimmung zu anderen. Nichts anlegen, nichts pushen.
 
 ## Phase „Einrichtung"
 

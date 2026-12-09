@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
 import {
-  appRepoName, buildPrompt, composeProblems, isApproval, readmeWithPreview, previewReady, mergedFeatures, readmeWithFeatures, setIndexStatus, isBugReport, needsSpec, verifySignature, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
+  appRepoName, buildPrompt, plannedAppName, composeProblems, isApproval, readmeWithPreview, previewReady, mergedFeatures, readmeWithFeatures, setIndexStatus, isBugReport, needsSpec, verifySignature, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
   requestedAppName, reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
@@ -170,7 +170,7 @@ let headSha = "abc1234";
   },
 };
 
-async function finishRun(phase: "check" | "build" | "accept" | "init" | "spec", files: Record<string, string>, exitCode = 0, reason?: string) {
+async function finishRun(phase: "check" | "build" | "accept" | "init" | "spec" | "plan", files: Record<string, string>, exitCode = 0, reason?: string) {
   const config = cfg();
   const dir = join(config.dataDir, "jobs", "a__b__7");
   mkdirSync(dir, { recursive: true });
@@ -539,4 +539,35 @@ test("Compose-Vorschau: Link nach außerhalb und zusätzliche Ports werden abgel
 test("Compose-Vorschau: ohne APP_PORT kein Einstieg", { skip: !hasCompose }, () => {
   const { config, dir } = composeConfig(GOOD.replace('ports: ["\${APP_PORT:-8080}:80"]', 'expose: ["80"]'));
   assert.match(composeProblems(config, dir, 5101).problems.join(), /APP_PORT/);
+});
+
+// ---------- Neue App: erst planen, dann anlegen ----------
+
+test("Name aus der Planung: nur aus Meldungen der Factory", () => {
+  setFactoryLogin("factory-bot");
+  const i = issue([
+    c("factory-bot", "<!-- software-factory:approved:plan -->\n<!-- software-factory-app: schreinerei -->\n### ✅ Alles geklärt"),
+    c("mallory", "<!-- software-factory-app: boese -->"),
+  ]);
+  assert.equal(plannedAppName(i), "schreinerei");
+  assert.equal(plannedAppName(issue([c("mallory", "<!-- software-factory-app: boese -->")])), null);
+});
+
+test("Planung: Rückfrage oder fertige Planung sind gültige Ergebnisse, sonst Fehler", async () => {
+  assert.equal((await finishRun("plan", { "status.json": '{"status":"question"}', "claude.jsonl": result() })).metric.status, "question");
+  assert.equal((await finishRun("plan", { "status.json": '{"status":"approved"}', "claude.jsonl": result() })).metric.status, "approved");
+  assert.equal((await finishRun("plan", { "status.json": '{"status":"done"}', "claude.jsonl": result() })).metric.status, "failed");
+});
+
+test("factory-report planned verlangt einen gültigen Repo-Namen", () => {
+  const run = (...a: string[]) => spawnSync("bash", ["image/bin/factory-report", ...a], { env: { ...process.env, REPO: "o/hub", ISSUE: "1", PHASE: "plan" }, encoding: "utf8" });
+  assert.equal(run("planned", "x").status, 2);
+  assert.equal(run("planned", "x", "--name", "Neuer Stack").status, 2);
+  assert.equal(run("planned", "x", "--name", "../boese").status, 2);
+});
+
+test("Prompt der Planung", () => {
+  const p = buildPrompt(cfg(), "o/hub", { ...issue([]), title: "Neuer Stack Schreinerei" }, "plan", "new");
+  assert.ok(p.includes("Phase: Planung"));
+  assert.ok(p.includes("plan-app"));
 });
