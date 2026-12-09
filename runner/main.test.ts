@@ -649,7 +649,8 @@ test("Dashboard: auf Android öffnen GitHub-Links per intent die App", async () 
     "intent://github.com/o/r/pull/2#Intent;scheme=https;package=com.github.android;S.browser_fallback_url=https%3A%2F%2Fgithub.com%2Fo%2Fr%2Fpull%2F2;end");
   assert.ok(githubHref("https://github.com/o/r", true).startsWith("intent://github.com/o/r#"), "Repo");
   assert.ok(githubHref("https://github.com/o/r/issues/5", true).startsWith("intent://"), "Issue");
-  for (const other of ["https://github.com/orgs/o/projects/1", "https://github.com/o/r/issues/new?labels=x"])
+  assert.ok(githubHref("https://github.com/o/r/issues/new?labels=new-app&title=Neue%20App%3A%20", true).startsWith("intent://github.com/o/r/issues/new?labels=new-app"), "Neue Issue mit Vorbelegung");
+  for (const other of ["https://github.com/orgs/o/projects/1", "https://github.com/o/r/blob/main/x.md"])
     assert.equal(githubHref(other, true), other, "Seiten, die die App nicht kennt, bleiben normal");
   const d = { updatedAt: "x", token: "T", previews: [{ repo: "o/r", kind: "pr" as const, issue: 1, link: "http://h:4001", sha: "abc", ready: true, prUrl: u }], repos: [] };
   assert.ok(renderDashboard(d, { android: true }).includes('href="intent://github.com/o/r/pull/2#Intent;'));
