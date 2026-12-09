@@ -32,6 +32,7 @@ Niemand liest deinen Chat. Du sprichst mit dem Menschen nur über `factory-repor
   Antworte mit den Nummern (z. B. „1 ja, 2: lieber …“) oder „Alle Vorschläge übernehmen“.
   ```
 - `factory-report question "<was schon klar ist, 1–3 Sätze>" --question "<Fragen>"` und beenden.
+- **Stack-Änderung?** Braucht das Feature etwas, das `docs/stack.md` noch nicht vorsieht (Datenbank, Server-Logik, Login, externer Dienst, neue Laufzeit, neue Umgebungsvariablen), frag in derselben Runde auch nach dem **Deployment**: Was ändert sich im Betrieb (z. B. Datenbank wo, Secrets wo, Ziel bleibt gleich?), mit Vorschlag. Die Antwort kommt in die Spec (Technische Anforderungen, Product Decisions); `docs/stack.md` passt der Bau an.
 - Stell keine Fragen, deren Antwort für die Spec egal ist. Nach 2–3 Runden sollte fast immer ein Entwurf möglich sein.
 
 **Alles klar, noch kein freigegebener Entwurf** → Entwurf:
