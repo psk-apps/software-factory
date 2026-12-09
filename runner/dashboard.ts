@@ -63,7 +63,7 @@ export const esc = (s: string) =>
 // Android öffnet Links aus einem eingebetteten Browser (z. B. aus dem Claude-Chat) nicht in der GitHub-App,
 // sondern bleibt im Tab, wo GitHub nicht angemeldet ist (404 bei privaten Repos). Ein intent://-Link startet
 // die App direkt und fällt ohne App auf die normale Adresse zurück. Nur für Seiten, die die App öffnen kann.
-const APP_PATH = /^https:\/\/github\.com\/[^/?#]+\/[^/?#]+(\/(issues|pulls?)(\/\d+)?)?\/?$/;
+const APP_PATH = /^https:\/\/github\.com\/[^/?#]+\/[^/?#]+(\/(issues(\/new)?|pulls?)(\/\d+)?)?\/?(\?[^#]*)?$/;
 export function githubHref(href: string, android = false): string {
   if (!android || !APP_PATH.test(href)) return href;
   return `intent://${href.slice("https://".length)}#Intent;scheme=https;package=com.github.android;` +
