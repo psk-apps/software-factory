@@ -771,3 +771,16 @@ test("Umgebung: Passwort wird als Werkzeug-Hash gespeichert, TOTP als Base32", a
   assert.ok(html.includes('name="pw:ADMIN_PASSWORD_HASH"'));
   assert.ok(html.includes('data-for="v-ADMIN_TOTP_SECRET" data-charset="base32"'));
 });
+
+test("Umgebung: Variablen aus offenen PRs werden ergänzt und markiert", async () => {
+  const { mergeEnvVars } = await import("./main.ts");
+  const { parseEnvExample, renderEnvPage } = await import("./dashboard.ts");
+  const main = parseEnvExample("SITE_URL=x\n");
+  const pr = parseEnvExample("SITE_URL=x\n# Mailserver\nSMTP_HOST=\n");
+  const vars = mergeEnvVars(main, [{ pr: 2, vars: pr }, { pr: 4, vars: pr }, { pr: 5 }])!;
+  assert.deepEqual(vars.map((v) => [v.name, v.from]), [["SITE_URL", undefined], ["SMTP_HOST", ["PR #2", "PR #4"]]]);
+  assert.equal(mergeEnvVars(undefined, [{ pr: 1 }]), undefined);
+  assert.equal(mergeEnvVars(undefined, [{ pr: 1, vars: pr }])!.length, 2, "main ohne .env.example, PR mit");
+  const html = renderEnvPage({ repo: "o/r", token: "T", vars, values: {}, fromConfig: [], exampleFound: true });
+  assert.ok(html.includes("neu in PR #2, PR #4"));
+});
