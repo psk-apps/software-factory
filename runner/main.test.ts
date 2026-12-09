@@ -741,3 +741,12 @@ test("Dashboard: Repo-Karte zeigt Stand der Umgebung", async () => {
   ] });
   assert.ok(html.includes("1/3 gesetzt") && html.includes('href="/env?repo=o%2Fr"'));
 });
+
+test("Umgebung: Zufallswert-Werkzeug bei geheimen Feldern", async () => {
+  const { renderEnvPage, parseEnvExample } = await import("./dashboard.ts");
+  const html = renderEnvPage({ repo: "o/r", token: "T", vars: parseEnvExample("SECRET_KEY=\nSITE_URL=https://x\n"), values: {}, fromConfig: [], exampleFound: true });
+  assert.ok(html.includes('data-for="v-SECRET_KEY"'), "geheimes Feld hat Generator");
+  assert.ok(!html.includes('data-for="v-SITE_URL"'), "normales Feld ohne Generator");
+  assert.ok(html.includes('data-for="new-value"'), "weitere Variable hat Generator");
+  assert.ok(html.includes("crypto.getRandomValues"));
+});

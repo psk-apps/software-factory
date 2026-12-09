@@ -174,6 +174,11 @@ const pageHead = (title: string) => `<!DOCTYPE html>
   input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
   .hint { font-size: 13px; color: var(--muted); margin: 0 0 8px; } .warn { color: var(--warn); }
   .stack > * + * { margin-top: 10px; }
+  .rand { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+  .rand .len { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-weight: 400; font-size: 14px; color: var(--muted); }
+  .rand input[type=number] { width: 72px; padding: 8px; font: inherit; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--fg); }
+  .rand button { min-height: 36px; padding: 6px 12px; }
+  button.ghost { background: transparent; color: var(--muted); border-color: var(--line); font-weight: 500; }
   .actions { padding: 16px 0 calc(8px + env(safe-area-inset-bottom)); }
   .actions button { width: 100%; min-height: 48px; font-size: 16px; }
 </style></head>`;
@@ -288,6 +293,14 @@ export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): 
 </script></body></html>`;
 }
 
+/** Werkzeugzeile unter einem Feld: Länge wählen, Zufallswert erzeugen, anzeigen, kopieren. */
+const randomTools = (id: string) => `<div class="rand" data-for="${esc(id)}">
+  <label class="len">Länge <input type="number" min="8" max="256" step="1" value="48" inputmode="numeric"></label>
+  <button type="button" class="secondary gen">🎲 Zufallswert</button>
+  <button type="button" class="ghost show">anzeigen</button>
+  <button type="button" class="ghost copy">kopieren</button>
+</div>`;
+
 export type EnvPageData = {
   repo: string; token: string; vars: EnvVar[]; values: Record<string, string>; fromConfig: string[];
   exampleFound: boolean; message?: string;
@@ -306,6 +319,7 @@ export function renderEnvPage(d: EnvPageData): string {
       ${v.description ? `<p class="hint" style="margin-top:4px">${esc(v.description)}</p>` : `<div style="height:8px"></div>`}
       <input type="${v.secret ? "password" : "text"}" id="v-${esc(v.name)}" name="v:${esc(v.name)}" value="${esc(value)}" autocomplete="off" autocapitalize="off" spellcheck="false"
         placeholder="${esc(has && v.secret ? "•••••• gesetzt (leer lassen = unverändert)" : v.example ? `z. B. ${v.example}` : "")}">
+      ${v.secret ? randomTools(`v-${v.name}`) : ""}
       ${has ? `<label class="inline"><input type="checkbox" name="del:${esc(v.name)}"> entfernen</label>` : ""}
     </section>`;
   };
@@ -328,9 +342,48 @@ export function renderEnvPage(d: EnvPageData): string {
     <h2>Weitere Variable</h2>
     <section class="card stack">
       <input type="text" id="new-name" name="new:name" placeholder="NAME" autocomplete="off" autocapitalize="characters" spellcheck="false">
-      <input type="password" name="new:value" placeholder="Wert" autocomplete="off">
+      <input type="password" id="new-value" name="new:value" placeholder="Wert" autocomplete="off">
+      ${randomTools("new-value")}
     </section>
     <div class="actions"><button>Speichern</button></div>
   </form>
-</main></body></html>`;
+</main>
+<script>
+// Zufallswerte im Browser erzeugen (crypto.getRandomValues, ohne Verzerrung). Nichts verlässt das Gerät bis zum Speichern.
+(() => {
+  const ABC = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  function random(n) {
+    let out = "";
+    const buf = new Uint8Array(n * 2);
+    while (out.length < n) {
+      crypto.getRandomValues(buf);
+      for (const b of buf) { if (b < 248 && out.length < n) out += ABC[b % 62]; } // 248 = 4 × 62: gleichverteilt
+    }
+    return out;
+  }
+  document.querySelectorAll(".rand").forEach((box) => {
+    const input = document.getElementById(box.dataset.for);
+    const len = box.querySelector("input[type=number]");
+    const show = box.querySelector(".show");
+    box.querySelector(".gen").addEventListener("click", () => {
+      const n = Math.min(256, Math.max(8, parseInt(len.value, 10) || 48));
+      len.value = n;
+      input.value = random(n);
+      input.type = "text"; show.textContent = "verbergen";
+      input.dispatchEvent(new Event("input"));
+    });
+    show.addEventListener("click", () => {
+      const hidden = input.type === "password";
+      input.type = hidden ? "text" : "password";
+      show.textContent = hidden ? "verbergen" : "anzeigen";
+    });
+    box.querySelector(".copy").addEventListener("click", async (e) => {
+      if (!input.value) return;
+      try { await navigator.clipboard.writeText(input.value); }
+      catch { input.type = "text"; input.select(); document.execCommand("copy"); }
+      e.target.textContent = "kopiert ✓"; setTimeout(() => { e.target.textContent = "kopieren"; }, 1500);
+    });
+  });
+})();
+</script></body></html>`;
 }
