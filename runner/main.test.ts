@@ -451,6 +451,9 @@ test("README: Funktionen-Liste aus gemergten Features", () => {
   assert.ok(!ersetzt.includes("alt"));
   assert.ok(ersetzt.includes("## Lokal starten"));
   assert.equal(readmeWithFeatures(ersetzt, f), null);
+  // Ordner wie ihn die Factory in die Feature-Karte schreibt: in Backticks, ohne „features/“
+  const kurz = readmeWithFeatures("# App\n", [{ id: "PROJ-7", name: "Menü", folder: "`PROJ-7-menue`" }])!;
+  assert.ok(kurz.includes("([PROJ-7](features/PROJ-7-menue/spec.md))"), kurz);
 });
 
 // ---------- Vorschau bereit ----------

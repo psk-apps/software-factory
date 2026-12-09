@@ -1393,7 +1393,11 @@ export function mergedFeatures(index: string): { id: string; name: string; folde
 /** Schreibt die Funktionen-Liste zwischen die Marker der README (oder hängt einen Abschnitt an). null = keine Änderung. */
 export function readmeWithFeatures(readme: string, features: { id: string; name: string; folder: string }[]): string | null {
   const list = features.length
-    ? features.map((f) => `- ${f.name} ([${f.id}](${f.folder.replace(/\/?$/, "/")}spec.md))`).join("\n")
+    ? features.map((f) => {
+      // Ordner steht in der Feature-Karte meist in Backticks und ohne „features/“ davor
+      const dir = f.folder.replace(/`/g, "").trim().replace(/\/?$/, "/");
+      return `- ${f.name} ([${f.id}](${dir.startsWith("features/") ? dir : `features/${dir}`}spec.md))`;
+    }).join("\n")
     : "_Noch keine Funktionen gemergt._";
   const block = `${FEATURES_START}\n${list}\n${FEATURES_END}`;
   const next = readme.includes(FEATURES_START) && readme.includes(FEATURES_END)
@@ -1411,7 +1415,6 @@ async function updateFile(repo: string, path: string, change: (text: string) => 
   return true;
 }
 
-/** Nach dem Merge: Status in der Feature-Karte auf „Merged“ und die Funktionen-Liste in der README aktualisieren. */
 /** Feature-ID eines Issues: aus dem Titel, sonst aus dem Spec-Pfad („Spec: features/PROJ-7-…/spec.md“),
  *  sonst aus dem Titel oder Branch des gemergten PRs. Der Titel allein reicht nicht: Issues, die Nutzer ohne „PROJ-x:“ anlegen,
  *  werden nicht immer umbenannt. */
@@ -1425,6 +1428,7 @@ export function featureIdOf(issue: { title: string; body?: string; comments?: Co
   return id(spec?.split("/").find((part) => /^PROJ-\d+/i.test(part))) ?? id(pr?.title) ?? id(pr?.headRefName);
 }
 
+/** Nach dem Merge: Status in der Feature-Karte auf „Merged“ und die Funktionen-Liste in der README aktualisieren. */
 async function markMerged(repo: string, issue: Issue, cfg?: Config) {
   let pr: { title?: string; headRefName?: string } | undefined;
   try { pr = JSON.parse(await gh(["pr", "list", "-R", repo, "--head", `factory/${issue.number}`, "--state", "merged", "--json", "title,headRefName"]))[0]; } catch {}
