@@ -107,6 +107,7 @@ test("Caddy: mit Domain HTTPS, ohne Domain nur HTTP", () => {
   const plain = caddyConfig(cfg({ preview: { host: "1.2.3.4", password: "x" } }), [1], "HASH");
   assert.ok(plain.includes("auto_https off"));
   assert.ok(plain.includes(":4001 {"));
+  assert.ok(plain.includes(":4000 {") && plain.includes("reverse_proxy 127.0.0.1:8788"), "Dashboard auf Port 4000");
 });
 
 // ---------- factory-verify ----------
@@ -608,4 +609,29 @@ test("README: Hinweis auf Vorschau bei Bedarf", () => {
   const t = readmeWithPreview("# App\n", "http://h:4101", true)!;
   assert.ok(t.includes("Label `preview`"));
   assert.ok(!readmeWithPreview("# App\n", "http://h:4101")!.includes("Label `preview`"));
+});
+
+// ---------- Dashboard ----------
+
+test("Dashboard: Vorschauen, Repos, Start-Knopf und sichere Ausgabe", async () => {
+  const { renderDashboard } = await import("./dashboard.ts");
+  const html = renderDashboard({
+    updatedAt: "09.12.26, 14:00:00", token: "TOK",
+    previews: [
+      { repo: "o/schreinerei", kind: "pr", issue: 1, link: "http://h:4001", sha: "68ba4691234", ready: true, title: "PROJ-5 <b>x</b>", prUrl: "https://github.com/o/schreinerei/pull/2", issueUrl: "https://github.com/o/schreinerei/issues/1" },
+      { repo: "o/einkaufsliste", kind: "main", issue: 7, link: "http://h:4101", sha: "abcdef0", ready: false, issueUrl: "https://github.com/o/einkaufsliste/issues/7", stoppable: true },
+    ],
+    repos: [
+      { repo: "o/einkaufsliste", url: "https://github.com/o/einkaufsliste", mainMode: "on-demand", previewIssue: { number: 7, title: "Vorschau", url: "https://github.com/o/einkaufsliste/issues/7" }, prs: [], issues: [{ number: 5, title: "PROJ-5: Aufräumen", url: "https://github.com/o/einkaufsliste/issues/5", stage: "question" }] },
+      { repo: "o/schreinerei", url: "https://github.com/o/schreinerei", mainMode: "on-demand", prs: [{ number: 2, title: "feat(PROJ-5)", url: "https://github.com/o/schreinerei/pull/2" }], issues: [] },
+    ],
+  });
+  assert.ok(html.includes('href="http://h:4001/"'), "Link zur laufenden Vorschau");
+  assert.ok(html.includes("startet …"), "Vorschau, die noch nicht antwortet");
+  assert.ok(html.includes("PROJ-5 &lt;b&gt;x&lt;/b&gt;"), "Titel werden escaped");
+  assert.ok(!html.includes("<b>x</b>"));
+  assert.ok(html.includes('action="/preview/start"') && html.includes('value="o/schreinerei"'), "Start-Knopf für Repo ohne Vorschau");
+  assert.ok(html.includes('action="/preview/stop"'), "Stopp-Knopf für Vorschau bei Bedarf");
+  assert.ok(html.includes("Rückfrage"), "Status der Issues");
+  assert.ok(html.includes('name="token" value="TOK"'));
 });
