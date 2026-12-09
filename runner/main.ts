@@ -8,7 +8,7 @@ import {
   rmSync, statSync, writeFileSync, writeSync, chownSync, realpathSync,
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { esc, githubHref, renderDashboard, type DashData, type DashItem, type DashPreview, type DashRepo } from "./dashboard.ts";
 
 export type Config = {
@@ -36,7 +36,9 @@ export type Config = {
   /** main: Vorschau des Standard-Branches je Repo (Port 4101, 4102 … fest pro Repo).
    *  true = immer für alle Repos; "on-demand" = nur für Repos mit Topic factory-preview oder solange ein Issue mit Label
    *  `preview` offen ist (höchstens mainHours Stunden, Standard 8). */
-  preview?: { host: string; domain?: string; password: string; max?: number; memory?: string; main?: boolean | "on-demand"; mainHours?: number };
+  preview?: { host: string; domain?: string; password: string; max?: number; memory?: string; main?: boolean | "on-demand"; mainHours?: number;
+    /** Umgebungsvariablen nur für Vorschauen, z. B. Test-Zugang für /admin: { "*": {…}, "org/repo": {…} } */
+    env?: Record<string, Record<string, string>> };
   /** Organisations-Modus: Alle Repos der Organisation mit diesem Topic werden automatisch angebunden (Labels, Board). */
   org?: { name: string; topic?: string };
   /** Steuer-Repo für neue Apps: Issues mit Label `new-app` legen ein Repo aus dem Template an und richten es ein. */
@@ -117,11 +119,20 @@ export function loadConfig(path = CONFIG_PATH): Config {
   };
 }
 
-async function run(cmd: string[], opts: { input?: string; env?: Record<string, string>; timeoutMs?: number } = {}): Promise<string> {
+// Für Befehle, die Projektdateien auswerten (docker compose setzt ${VAR} aus der Umgebung ein): nur das Nötigste,
+// damit eine docker-compose.yml aus einem PR keine Geheimnisse des Runners (Claude-Token, Webhook-Secret) auslesen kann.
+const CLEAN_ENV_KEYS = ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR", "LANG", "TZ"];
+export function cleanEnv(src: Record<string, string | undefined>, extra: Record<string, string> = {}): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of CLEAN_ENV_KEYS) if (src[k]) out[k] = src[k]!;
+  return { ...out, ...extra };
+}
+
+async function run(cmd: string[], opts: { input?: string; env?: Record<string, string>; timeoutMs?: number; clean?: boolean } = {}): Promise<string> {
   const proc = Bun.spawn(cmd, {
     stdin: opts.input !== undefined ? new Blob([opts.input]) : "ignore",
     stdout: "pipe", stderr: "pipe",
-    env: { ...process.env, ...opts.env },
+    env: opts.clean ? cleanEnv(process.env, opts.env) : { ...process.env, ...opts.env },
   });
   // Kein Aufruf darf den Runner dauerhaft blockieren
   let timedOut = false;
@@ -135,6 +146,20 @@ async function run(cmd: string[], opts: { input?: string; env?: Record<string, s
 }
 const gh = (args: string[], input?: string) => run(["gh", ...args], { input });
 const docker = (args: string[], env?: Record<string, string>, timeoutMs?: number) => run(["docker", ...args], { env, timeoutMs });
+const compose = (args: string[], env: Record<string, string>, timeoutMs?: number) => run(["docker", "compose", ...args], { env, timeoutMs, clean: true });
+
+const RESERVED_ENV = /^(APP_PORT|COMPOSE_.*|DOCKER_.*|PATH|HOME)$/;
+/** Umgebungsvariablen für die Vorschau eines Repos aus preview.env ("*" für alle, dann das Repo). */
+export function previewEnv(cfg: Config, repo: string): Record<string, string> {
+  const all = cfg.preview?.env ?? {};
+  const repoKey = Object.keys(all).find((k) => k.toLowerCase() === repo.toLowerCase());
+  const merged = { ...(all["*"] ?? {}), ...(repoKey ? all[repoKey] : {}) };
+  return Object.fromEntries(Object.entries(merged)
+    .filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && !RESERVED_ENV.test(k) && typeof v === "string"));
+}
+/** Kurzer Fingerabdruck, damit geänderte Werte die Vorschau neu starten (ohne die Werte selbst im Label). */
+export const previewEnvHash = (env: Record<string, string>) =>
+  Object.keys(env).length ? createHash("sha256").update(JSON.stringify(Object.entries(env).sort())).digest("hex").slice(0, 12) : "";
 
 // ---------- Dateien aus Job-Ordnern ----------
 // Der Container kann in seinem Job-Ordner beliebige Dateien anlegen, auch Symlinks auf Dateien des Servers.
@@ -695,7 +720,7 @@ let caddyHash: string | null = null;
 let caddyFresh = false; // Caddy einmal pro Runner-Start neu aufsetzen (Konfiguration kann sich geändert haben)
 const previewNoticePosted = new Set<string>();
 
-type Preview = { name: string; repo: string; issue: number; sha: string; slot: number; running: boolean; compose?: string };
+type Preview = { name: string; repo: string; issue: number; sha: string; slot: number; running: boolean; compose?: string; env?: string };
 
 async function listPreviews(): Promise<Preview[]> {
   const names = (await docker(["ps", "-a", "--filter", "label=sf.preview=1", "--format", "{{.Names}}"])).split("\n").filter(Boolean);
@@ -703,7 +728,7 @@ async function listPreviews(): Promise<Preview[]> {
   for (const name of names) {
     const info = JSON.parse(await docker(["inspect", name]))[0];
     const l = info.Config.Labels;
-    result.push({ name, repo: l["sf.repo"], issue: Number(l["sf.issue"]), sha: l["sf.sha"], slot: Number(l["sf.slot"]), running: info.State.Running, compose: l["sf.compose"] || undefined });
+    result.push({ name, repo: l["sf.repo"], issue: Number(l["sf.issue"]), sha: l["sf.sha"], slot: Number(l["sf.slot"]), running: info.State.Running, compose: l["sf.compose"] || undefined, env: l["sf.env"] || "" });
   }
   return result;
 }
@@ -878,10 +903,11 @@ export function composeProblems(config: any, projectDir: string, appPort: number
 
 /** Startet eine Compose-Vorschau im Hintergrund (Bauen dauert). Gibt eine Fehlermeldung zurück oder null. */
 async function startComposePreview(cfg: Config, repo: string, issueNr: number, sha: string, slot: number, project: string, file: string): Promise<string | null> {
-  const env = { APP_PORT: `127.0.0.1:${INTERNAL_PORT(slot)}`, COMPOSE_PROJECT_NAME: project };
+  const extra = previewEnv(cfg, repo);
+  const env = { ...extra, APP_PORT: `127.0.0.1:${INTERNAL_PORT(slot)}`, COMPOSE_PROJECT_NAME: project };
   const dir = dirname(file);
   let config: any;
-  try { config = JSON.parse(await docker(["compose", "-f", file, "-p", project, "config", "--no-env-resolution", "--format", "json"], env)); }
+  try { config = JSON.parse(await compose(["-f", file, "-p", project, "config", "--no-env-resolution", "--format", "json"], env)); }
   catch (e) { return `docker compose config: ${String(e).slice(0, 500)}`; }
   const { problems, entry } = composeProblems(config, dir, INTERNAL_PORT(slot));
   if (problems.length) return problems.join("\n");
@@ -889,14 +915,14 @@ async function startComposePreview(cfg: Config, repo: string, issueNr: number, s
   const override = { services: Object.fromEntries(Object.keys(config.services).map((name) => [name, {
     mem_limit: cfg.preview?.memory ?? "1500m", pids_limit: 1024,
     labels: name === entry
-      ? { "sf.preview": "1", "sf.repo": repo, "sf.issue": String(issueNr), "sf.sha": sha, "sf.slot": String(slot), "sf.compose": project }
+      ? { "sf.preview": "1", "sf.repo": repo, "sf.issue": String(issueNr), "sf.sha": sha, "sf.slot": String(slot), "sf.compose": project, "sf.env": previewEnvHash(extra) }
       : { "sf.compose": project },
   }])) };
   const overrideFile = join(dirname(dir), "factory.override.json");
   writeFileSync(overrideFile, JSON.stringify(override, null, 2));
   composeStarting.add(project);
   log("preview:compose-building", { repo, issue: issueNr, project, services: Object.keys(config.services) });
-  docker(["compose", "-f", file, "-f", overrideFile, "-p", project, "up", "-d", "--build", "--remove-orphans"], env, 30 * 60_000)
+  compose(["-f", file, "-f", overrideFile, "-p", project, "up", "-d", "--build", "--remove-orphans"], env, 30 * 60_000)
     .then(() => { caddyDirty = true; log("preview:compose-up", { repo, issue: issueNr, project }); wake(); })
     .catch(async (e) => {
       // Nicht bei jedem Durchlauf neu bauen: erst mit einem neuen Stand wieder versuchen
@@ -931,7 +957,7 @@ async function onDemandPreviewIssue(cfg: Config, repo: string): Promise<Issue | 
 
 /** Vorschau stoppen: einzelner Container oder ganzes Compose-Projekt. */
 async function stopPreview(cfg: Config, p: Preview) {
-  if (p.compose) await docker(["compose", "-p", p.compose, "down", "-v", "--remove-orphans", "--rmi", "local"], undefined, 5 * 60_000).catch(() => {});
+  if (p.compose) await compose(["-p", p.compose, "down", "-v", "--remove-orphans", "--rmi", "local"], {}, 5 * 60_000).catch(() => {});
   else await docker(["rm", "-f", p.name]).catch(() => {});
   rmSync(previewDir(cfg, p.compose ?? p.name), { recursive: true, force: true });
 }
@@ -974,9 +1000,10 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
   // Weg mit Vorschauen ohne offenen PR, mit altem Stand oder abgestürzt
   for (const p of previews) {
     const w = wanted.get(p.issue);
-    if (!w || w.sha !== p.sha || !p.running) {
+    const envChanged = (p.env ?? "") !== previewEnvHash(previewEnv(cfg, repo));
+    if (!w || w.sha !== p.sha || !p.running || envChanged) {
       await stopPreview(cfg, p);
-      log("preview:stopped", { repo, issue: p.issue, reason: !w ? (p.issue === 0 ? "main-Vorschau nicht mehr gewünscht" : "kein offener PR") : w.sha !== p.sha ? "neuer Stand" : "abgestürzt" });
+      log("preview:stopped", { repo, issue: p.issue, reason: !w ? (p.issue === 0 ? "main-Vorschau nicht mehr gewünscht" : "kein offener PR") : w.sha !== p.sha ? "neuer Stand" : envChanged ? "preview.env geändert" : "abgestürzt" });
       changed = true;
     }
   }
@@ -1020,12 +1047,15 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     }
 
     // 2b. … sonst die App ohne jegliche Zugangsdaten mit preview aus .factory/setup.json starten
+    // Werte aus preview.env: nur die Namen auf der Kommandozeile, die Werte kommen über die Umgebung des docker-Aufrufs
+    const extra = previewEnv(cfg, repo);
     await docker(["run", "-d", "--name", name,
       "--label", "sf.preview=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issueNr}`,
-      "--label", `sf.sha=${pr.sha}`, "--label", `sf.slot=${slot}`,
+      "--label", `sf.sha=${pr.sha}`, "--label", `sf.slot=${slot}`, "--label", `sf.env=${previewEnvHash(extra)}`,
+      ...Object.keys(extra).flatMap((k) => ["-e", k]),
       "-p", `127.0.0.1:${INTERNAL_PORT(slot)}:3000`,
       "--memory", cfg.preview.memory ?? "1500m", "--pids-limit", "2048",
-      "-v", `${src}/app:/app`, "--entrypoint", "/factory/preview.sh", image]);
+      "-v", `${src}/app:/app`, "--entrypoint", "/factory/preview.sh", image], extra);
     changed = true;
     const link = previewLink(cfg, slot);
     log("preview:started", { repo, issue: issueNr, ...(issueNr ? { pr: pr.number } : { branch: defaultBranch }), url: link });

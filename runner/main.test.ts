@@ -678,3 +678,20 @@ test("Dashboard live: Signatur ignoriert die Uhrzeit, Seite hört auf /events", 
   assert.ok(html.includes('new EventSource("/events")'));
   assert.ok(!html.includes('http-equiv="refresh"'), "kein starres Neuladen mehr");
 });
+
+test("Vorschau-Umgebung: preview.env pro Repo, saubere Umgebung für compose", async () => {
+  const { previewEnv, previewEnvHash, cleanEnv } = await import("./main.ts");
+  const cfg: any = { preview: { host: "h", password: "p", env: {
+    "*": { DEMO: "1", APP_PORT: "9999" },
+    "Org/Repo": { ADMIN_PASSWORD_HASH: "scrypt:32768:8:1$abc$def", "bad-key": "x", COMPOSE_FILE: "x" },
+  } } };
+  assert.deepEqual(previewEnv(cfg, "org/repo"), { DEMO: "1", ADMIN_PASSWORD_HASH: "scrypt:32768:8:1$abc$def" });
+  assert.deepEqual(previewEnv(cfg, "org/anders"), { DEMO: "1" });
+  assert.deepEqual(previewEnv({ ...cfg, preview: { host: "h", password: "p" } }, "org/repo"), {});
+  assert.equal(previewEnvHash({}), "");
+  assert.equal(previewEnvHash({ A: "1", B: "2" }), previewEnvHash({ B: "2", A: "1" }));
+  assert.notEqual(previewEnvHash({ A: "1" }), previewEnvHash({ A: "2" }));
+  assert.ok(!previewEnvHash({ A: "geheim" }).includes("geheim"));
+  const env = cleanEnv({ PATH: "/bin", HOME: "/root", CLAUDE_CODE_OAUTH_TOKEN: "x", WEBHOOK: "y" }, { APP_PORT: "1" });
+  assert.deepEqual(env, { PATH: "/bin", HOME: "/root", APP_PORT: "1" });
+});

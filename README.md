@@ -59,7 +59,7 @@ Eigener Docker-Container pro Issue
 
 ## Dashboard
 
-Auf `http://<host>:4000/` (gleicher Login wie die Vorschauen) zeigt die Factory eine Übersicht: alle laufenden Vorschauen mit Link, Stand und zugehörigem PR/Issue, alle angebundenen Repos mit offenen Pull Requests und Issues (mit Factory-Status), offene Aufträge für neue Apps und einen Link zum Board. Bei `"main": "on-demand"` startet und stoppt ein Knopf die Vorschau von main (legt das Issue mit Label `preview` an bzw. schließt es). Läuft automatisch, sobald `preview` konfiguriert ist; die Seite aktualisiert sich alle 30 Sekunden, GitHub-Daten höchstens alle 2 Minuten (sofort nach Webhooks).
+Auf `http://<host>:4000/` (gleicher Login wie die Vorschauen) zeigt die Factory eine Übersicht: alle laufenden Vorschauen mit Link, Stand und zugehörigem PR/Issue, alle angebundenen Repos mit offenen Pull Requests und Issues (mit Factory-Status), offene Aufträge für neue Apps und einen Link zum Board. Bei `"main": "on-demand"` startet und stoppt ein Knopf die Vorschau von main (legt das Issue mit Label `preview` an bzw. schließt es). Läuft automatisch, sobald `preview` konfiguriert ist; die Seite aktualisiert sich live (sofort nach Webhooks, Vorschauen alle 5 Sekunden), GitHub-Daten sonst höchstens alle 2 Minuten.
 
 ## Vorschau von main und CI/CD
 
@@ -67,6 +67,11 @@ Auf `http://<host>:4000/` (gleicher Login wie die Vorschauen) zeigt die Factory 
   - `"preview": { …, "main": true }`: für jedes Repo dauerhaft.
   - `"main": "on-demand"`: nur bei Bedarf. Issue mit Label **`preview`** im Repo der App öffnen → die Factory startet die Vorschau und kommentiert den Link; Issue schließen beendet sie; nach `mainHours` Stunden (Standard 8) endet sie von selbst und das Issue wird geschlossen. Repos mit dem Topic **`factory-preview`** behalten ihre Vorschau dauerhaft.
 - Hat ein Projekt eine `docker-compose.yml` (z. B. Angular-Frontend + Flask-Backend), startet die Vorschau genau diese: Ports und Umgebungsvariablen (z. B. `BACKEND_URL`) kommen aus dem Projekt. Der Dienst nach außen veröffentlicht `"${APP_PORT:-8080}:<port>"`, alle anderen nichts. Vor dem Start prüft der Runner die Datei und lehnt alles ab, womit ein Container an die VM käme (`privileged`, Host-Netz, Host-Ordner, fremde `env_file`s, weitere Ports …). Bauen läuft im Hintergrund, der Link kommt, sobald die App antwortet.
+- **Zugangsdaten für Vorschauen** (z. B. Test-Login für `/admin`): in der Config unter `preview.env`, für alle Repos (`"*"`) oder pro Repo. Die Werte landen als Umgebungsvariablen in der Vorschau (bei Compose für `${VAR}` in der `docker-compose.yml`), nie im Repo. Ändern startet die Vorschau neu.
+  ```json
+  "preview": { …, "env": { "psk-apps/schreinerei": { "ADMIN_PASSWORD_HASH": "scrypt:…" } } }
+  ```
+  Andere Umgebungsvariablen des Runners (Claude-Token usw.) sieht eine `docker-compose.yml` nicht.
 - Das Projekt-Template bringt `.github/workflows/ci.yml` mit: Checks aus `.factory/setup.json` bei jedem PR, auf `main` zusätzlich ein Docker-Image nach `ghcr.io/<org>/<repo>` (Tags `main`, `latest`, `sha-…`). Das Deployment-Ziel klärt die Factory bei der Projektanlage und bei Stack-Änderungen im Issue und hält es in `docs/stack.md` fest.
 
 ## Sofort reagieren (Webhook)
