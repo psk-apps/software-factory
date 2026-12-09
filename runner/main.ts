@@ -1720,18 +1720,31 @@ async function tick(cfg: Config) {
 const DASH_PORT = 4000;
 const DASH_TOKEN = randomBytes(16).toString("hex");
 type DashRepoData = { url: string; prs: (DashItem & { head: string })[]; issues: DashItem[]; previewIssue?: DashItem };
-const dash = { at: 0, dirty: true, repos: new Map<string, DashRepoData>(), hubIssues: [] as DashItem[], message: "", messageAt: 0 };
+const dash = { at: 0, dirty: true, loaded: false, repos: new Map<string, DashRepoData>(), hubIssues: [] as DashItem[], message: "", messageAt: 0 };
 
-async function refreshDashboard(cfg: Config, repos: string[]) {
-  if (!cfg.dashboard?.enabled && !cfg.preview) return;
-  if (!dash.dirty && Date.now() - dash.at < 120_000) return;
+let dashRefresh: Promise<void> | null = null;
+/** Holt die GitHub-Daten fürs Dashboard (höchstens alle 2 Minuten, sofort wenn „dirty"). Läuft im eigenen Takt,
+ *  damit ein langer Durchlauf der Hauptschleife die Liste nicht leer lässt. Schlägt ein Repo fehl, bleiben seine
+ *  letzten Daten stehen, statt dass es aus der Liste verschwindet. */
+function refreshDashboard(cfg: Config, repos: string[]): Promise<void> {
+  if (!cfg.dashboard?.enabled && !cfg.preview) return Promise.resolve();
+  if (dashRefresh) return dashRefresh;
+  if (!dash.dirty && Date.now() - dash.at < 120_000) return Promise.resolve();
+  dashRefresh = doRefreshDashboard(cfg, repos).finally(() => { dashRefresh = null; });
+  return dashRefresh;
+}
+
+async function doRefreshDashboard(cfg: Config, repos: string[]) {
   dash.dirty = false;
   dash.at = Date.now();
   const next = new Map<string, DashRepoData>();
-  for (const repo of repos) {
+  await Promise.all(repos.map(async (repo) => {
     try {
-      const issues = JSON.parse(await gh(["issue", "list", "-R", repo, "--state", "open", "--json", "number,title,url,labels", "--limit", "50"])) as Issue[];
-      const prs = JSON.parse(await gh(["pr", "list", "-R", repo, "--state", "open", "--json", "number,title,url,headRefName", "--limit", "30"])) as { number: number; title: string; url: string; headRefName: string }[];
+      const [issues, prs] = await Promise.all([
+        gh(["issue", "list", "-R", repo, "--state", "open", "--json", "number,title,url,labels", "--limit", "50"]).then((o) => JSON.parse(o) as Issue[]),
+        gh(["pr", "list", "-R", repo, "--state", "open", "--json", "number,title,url,headRefName", "--limit", "30"])
+          .then((o) => JSON.parse(o) as { number: number; title: string; url: string; headRefName: string }[]),
+      ]);
       const preview = issues.find((i) => i.labels.some((l) => l.name === "preview"));
       next.set(repo, {
         url: `https://github.com/${repo}`,
@@ -1739,9 +1752,15 @@ async function refreshDashboard(cfg: Config, repos: string[]) {
         prs: prs.map((p) => ({ number: p.number, title: p.title, url: p.url, head: p.headRefName })),
         previewIssue: preview ? { number: preview.number, title: preview.title, url: preview.url } : undefined,
       });
-    } catch (e) { log("dashboard:error", { repo, error: String(e) }); }
-  }
+    } catch (e) {
+      log("dashboard:error", { repo, error: String(e) });
+      const old = dash.repos.get(repo);
+      next.set(repo, old ?? { url: `https://github.com/${repo}`, prs: [], issues: [] });
+      dash.dirty = true; // beim nächsten Takt erneut versuchen
+    }
+  }));
   dash.repos = next;
+  dash.loaded = true;
   if (cfg.hub) {
     try {
       const hubIssues = JSON.parse(await gh(["issue", "list", "-R", cfg.hub.repo, "--label", NEW_APP_LABEL[0], "--state", "open", "--json", "number,title,url,labels", "--limit", "30"])) as Issue[];
@@ -1775,7 +1794,7 @@ async function dashboardData(cfg: Config): Promise<DashData> {
   });
   return {
     updatedAt: new Intl.DateTimeFormat("de-DE", { timeZone: cfg.timeZone ?? "Europe/Berlin", dateStyle: "short", timeStyle: "medium" }).format(new Date()),
-    previews: items, repos, token: DASH_TOKEN,
+    previews: items, repos, loading: !dash.loaded, token: DASH_TOKEN,
     hub: cfg.hub ? { repo: cfg.hub.repo, url: `https://github.com/${cfg.hub.repo}`, issues: dash.hubIssues } : undefined,
     board: cfg.project ? `https://github.com/${cfg.project.owner.includes("/") ? cfg.project.owner : `orgs/${cfg.project.owner}`}/projects/${cfg.project.number}` : undefined,
     message: Date.now() - dash.messageAt < 120_000 ? dash.message : undefined,
@@ -1784,6 +1803,12 @@ async function dashboardData(cfg: Config): Promise<DashData> {
 
 function startDashboard(cfg: Config) {
   if (!cfg.preview) return;
+  const refresh = async () => {
+    const live = (() => { try { return loadConfig(); } catch { return cfg; } })();
+    await refreshDashboard(live, effectiveRepos(live, await discoverRepos(live))).catch((e) => log("dashboard:error", { error: String(e) }));
+  };
+  void refresh();
+  setInterval(() => void refresh(), 30_000);
   const port = cfg.dashboard?.port ?? 8788;
   const isAndroid = (req: Request) => /Android/i.test(req.headers.get("user-agent") ?? "");
   const back = (msg: string) => { dash.message = msg; dash.messageAt = Date.now(); return new Response(null, { status: 303, headers: { location: "/" } }); };

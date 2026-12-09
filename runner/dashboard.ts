@@ -11,7 +11,7 @@ export type DashRepo = {
   previewIssue?: DashItem; prs: DashItem[]; issues: DashItem[];
 };
 export type DashData = {
-  updatedAt: string; previews: DashPreview[]; repos: DashRepo[];
+  updatedAt: string; previews: DashPreview[]; repos: DashRepo[]; loading?: boolean;
   hub?: { repo: string; url: string; issues: DashItem[] };
   board?: string; message?: string; token: string;
 };
@@ -110,6 +110,7 @@ export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): 
   <h2>Laufende Vorschauen</h2>
   ${previews}
   <h2>Repos</h2>
+  ${d.loading ? `<p class="muted">Repos werden geladen …</p>` : ""}
   <div class="grid">${hub}${repos}</div>
 </main></body></html>`;
 }

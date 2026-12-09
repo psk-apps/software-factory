@@ -652,3 +652,10 @@ test("Dashboard: auf Android öffnen GitHub-Links per intent die App", async () 
   assert.ok(renderDashboard(d, { android: true }).includes('href="intent://github.com/o/r/pull/2#Intent;'));
   assert.ok(renderDashboard(d).includes(`href="${u}"`), "Desktop bekommt normale Links");
 });
+
+test("Dashboard: Hinweis, solange die Repos noch geladen werden", async () => {
+  const { renderDashboard } = await import("./dashboard.ts");
+  const base = { updatedAt: "x", token: "T", previews: [], repos: [] };
+  assert.ok(renderDashboard({ ...base, loading: true }).includes("Repos werden geladen"));
+  assert.ok(!renderDashboard(base).includes("Repos werden geladen"));
+});
