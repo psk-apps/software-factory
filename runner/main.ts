@@ -1553,6 +1553,15 @@ async function dependencyMerged(repo: string, dep: string): Promise<boolean> {
   let numbers: number[];
   if (dep.startsWith("#")) numbers = [Number(dep.slice(1))];
   else {
+    // 1. Feature-Karte: Status „Merged“ (setzt die Factory nach jedem Merge, auch von Hand pflegbar)
+    const index = await gh(["api", `repos/${repo}/contents/features/INDEX.md`, "--jq", ".content"])
+      .then((c) => Buffer.from(c.replace(/\s/g, ""), "base64").toString("utf8")).catch(() => "");
+    if (mergedFeatures(index).some((f) => f.id === dep.toUpperCase())) return true;
+    // 2. Gemergter PR mit der ID im Titel („feat(PROJ-7): …“), falls die Karte noch nicht nachgezogen ist
+    const prs = JSON.parse(await gh(["pr", "list", "-R", repo, "--state", "merged", "--search", `${dep} in:title`,
+      "--json", "number,title", "--limit", "20"]).catch(() => "[]")) as { number: number; title: string }[];
+    if (prs.some((p) => new RegExp(`(^|[^A-Za-z0-9])${dep}\\b`, "i").test(p.title))) return true;
+    // 3. Issue, dessen Titel mit der ID beginnt, mit gemergtem PR
     const found = JSON.parse(await gh(["issue", "list", "-R", repo, "--state", "all", "--search", `${dep} in:title`,
       "--json", "number,title", "--limit", "20"])) as { number: number; title: string }[];
     numbers = found.filter((i) => new RegExp(`^\\s*${dep}\\b`, "i").test(i.title)).map((i) => i.number);
