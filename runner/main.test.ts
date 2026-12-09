@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
 import {
-  appRepoName, buildPrompt, isApproval, mergedFeatures, readmeWithFeatures, setIndexStatus, isBugReport, needsSpec, verifySignature, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
+  appRepoName, buildPrompt, isApproval, previewReady, mergedFeatures, readmeWithFeatures, setIndexStatus, isBugReport, needsSpec, verifySignature, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
   requestedAppName, reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
@@ -450,4 +450,22 @@ test("README: Funktionen-Liste aus gemergten Features", () => {
   assert.ok(!ersetzt.includes("alt"));
   assert.ok(ersetzt.includes("## Lokal starten"));
   assert.equal(readmeWithFeatures(ersetzt, f), null);
+});
+
+// ---------- Vorschau bereit ----------
+
+test("Vorschau gilt erst als bereit, wenn die App antwortet", async () => {
+  const { createServer } = await import("node:http");
+  const slot = 3901; // interner Port 8901
+  assert.equal(await previewReady(slot), false); // noch nichts gestartet
+  let status = 503;
+  const server = createServer((_req, res) => { res.statusCode = status; res.end("x"); });
+  await new Promise<void>((r) => server.listen(5000 + slot, "127.0.0.1", () => r()));
+  try {
+    assert.equal(await previewReady(slot), false); // Server läuft, App meldet Fehler
+    status = 200;
+    assert.equal(await previewReady(slot), true);
+    status = 307;
+    assert.equal(await previewReady(slot), true); // Weiterleitung zählt als bereit
+  } finally { server.close(); }
 });
