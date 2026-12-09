@@ -1806,7 +1806,7 @@ function startDashboard(cfg: Config) {
               "--body", "Gestartet über das Dashboard der Software Factory. Issue schließen beendet die Vorschau."])).trim();
             log("dashboard:preview-start", { repo, issue: issueUrl });
             dash.dirty = true; wake();
-            return back(`Vorschau für <b>${esc(repo)}</b> wird gebaut (1–2 Minuten): <a href="${esc(issueUrl)}" target="_blank" rel="noopener">Issue</a>`);
+            return back(`Vorschau für <b>${esc(repo)}</b> wird gebaut (1–2 Minuten): <a href="${esc(issueUrl)}">Issue</a>`);
           }
           const n = Number(form.get("issue"));
           const issue = JSON.parse(await gh(["issue", "view", String(n), "-R", repo, "--json", "labels,state"])) as { labels: { name: string }[]; state: string };
