@@ -16,13 +16,14 @@ Das Repo liegt unter `/work/repo` auf `main`. Darin: `docs/`, `features/`, `.fac
 3. Ist `docs/PRD.md` schon ausgefüllt (kein Template-Platzhalter mehr) und liegt ein Grundgerüst auf `main`? Dann war ein früherer Lauf fast fertig: Nur prüfen, Lücken schließen, weiter bei Schritt 4.
 
 ## 2. Entscheiden oder fragen
-Triff sinnvolle Standard-Entscheidungen selbst und schreib sie als Annahmen auf. Frag nur, wenn eine falsche Annahme das Projekt grundlegend in die falsche Richtung schickt.
+Stack und Deployment klärst du immer mit dem Menschen (siehe unten). Alles andere entscheidest du selbst mit sinnvollen Standards und schreibst es als Annahme auf.
 
-- **Stack:** Was der Mensch vorgibt, gilt. Sonst:
+- **Stack wird immer im Issue geklärt**, außer der Auftrag oder eine Antwort legt ihn vollständig fest. Frage nach Frontend, Backend (oder keins), Datenhaltung und Login, und schlag einen konkreten Stack vor:
   - Web-App mit Konten oder geteilten Daten → Next.js + TypeScript + Tailwind, Supabase (Datenbank + Login), Vitest + Playwright. Stack-Packs `nextjs`, `supabase`.
   - Web-App ohne Konten, Daten nur im Browser → Next.js + TypeScript + Tailwind, localStorage, Vitest + Playwright. Stack-Pack `nextjs`.
   - API oder Datenverarbeitung ohne Oberfläche → Python mit `uv`, FastAPI falls HTTP, pytest.
-  - Andere Laufzeit (PHP, Ruby, Go, Java …) nur, wenn der Mensch sie verlangt.
+  - Vorgaben des Menschen gelten immer, z. B. „Angular und Flask“, auch ohne Stack-Pack. Dann die Konventionen des Frameworks in `docs/stack.md` selbst festhalten.
+  - Nennt der Mensch nur einen Teil (z. B. „Angular“), frag nach dem Rest (Backend nötig? welches? Datenbank?).
 - **Design:** Ohne Vorgabe ein schlichtes, gut lesbares System vorschlagen (eine Akzentfarbe, Systemschrift, mobil zuerst).
 - **Deployment wird immer im Issue geklärt**, außer der Auftrag oder eine Antwort legt es schon fest: Wo soll die App später laufen? Optionen z. B. „noch offen (nur Image bauen)“, „VPS mit Docker und Watchtower“, „NAS/Homelab“, „Vercel o. ä.“ (passend zum Stack), mit deiner Empfehlung. Das Image baut die CI ohnehin (`.github/workflows/ci.yml` aus dem Template).
 - **Weitere Rückfrage nötig**, wenn z. B. unklar ist, ob Nutzer-Konten gebraucht werden, ob Daten geteilt werden, oder wenn der Auftrag nur aus einem Wort besteht.
@@ -55,7 +56,7 @@ Sprache: wie der Auftrag (Standard Deutsch). Halte dich an die Vorlagen im Repo.
    <Befehle aus .factory/setup.json, z. B. npm ci, npm run dev>
 
    ## Build und Deployment
-   <CI: Checks bei jedem PR, Image ghcr.io/<org>/<repo>:main bei jedem Push auf main; Deployment-Ziel aus der Rückfrage; docker run-Beispiel>
+   <CI: Checks bei jedem PR; bei jedem Push auf main je Dockerfile ein Image (ghcr.io/<org>/<repo> bzw. <repo>-<ordner>); Deployment-Ziel aus der Rückfrage; Start mit docker run bzw. docker compose up>
 
    ## Technik und Datenschutz
    <Stack in einer Zeile, Datenhaltung, Verweis auf docs/stack.md>
@@ -78,10 +79,15 @@ Sprache: wie der Auftrag (Standard Deutsch). Halte dich an die Vorlagen im Repo.
      "checks": { "lint": "npm run lint", "typecheck": "npx tsc --noEmit", "test": "npm test", "build": "npm run build" }
    }
    ```
-4. **Produktions-Image:** `Dockerfile` im Hauptordner (mehrstufig, ohne Root, Port 3000, startet die gebaute App), dazu `.dockerignore`. Bei Next.js `output: "standalone"` in `next.config.*` und im Image `node server.js`. Die CI aus dem Template baut daraus bei jedem Push auf main `ghcr.io/<org>/<repo>:main`. Das Deployment-Ziel aus der Rückfrage in `docs/stack.md` (Abschnitt „Deployment“) und in der README („Build und Deployment“) festhalten.
-5. Laufzeit, die das Job-Image nicht hat (es hat Node und Python mit `uv`): `.factory/Dockerfile` auf Basis von `software-factory-job:latest` anlegen. Die Checks laufen dann erst beim ersten Bau; das ist in Ordnung.
-6. `package-lock.json` (bzw. die Lock-Datei des Stacks) committen, `node_modules` nie.
-7. Keine Zugangsdaten anlegen und keine Konten bei Drittanbietern erstellen. Was der Mensch selbst einrichten muss (z. B. Supabase-Projekt, Keys), kommt als Checkliste in die Abschlussmeldung und in `docs/stack.md`.
+4. **Mehrere Teile** (z. B. Angular-Frontend und Flask-Backend): je Teil ein Ordner im Hauptordner (`frontend/`, `backend/`), jeder mit eigenem `Dockerfile`. Die CI baut daraus je ein Image: `ghcr.io/<org>/<repo>-frontend`, `ghcr.io/<org>/<repo>-backend`. Dazu:
+   - `docker-compose.yml` im Hauptordner: je Teil ein Dienst mit `build: ./<ordner>` **und** `image: ghcr.io/<org>/<repo>-<ordner>:main` (Vorschau baut aus dem Code, Deployment zieht die Images). Nur der Dienst nach außen (meist das Frontend) veröffentlicht einen Port, und zwar genau so: `ports: ["${APP_PORT:-8080}:<port im Container>"]`. Die anderen Dienste veröffentlichen nichts; sie sind über ihren Dienstnamen erreichbar. Verbindungen stehen als Umgebungsvariablen im Compose, z. B. `BACKEND_URL: http://backend:5000` (Frontend-Image mit Reverse-Proxy `/api` → `$BACKEND_URL`, z. B. nginx mit envsubst). Secrets nur als Platzhalter `${NAME:-}`, keine echten Werte.
+   - **Die Vorschau der Factory startet genau diese `docker-compose.yml`** (mit `APP_PORT`). Nicht erlaubt und von der Factory abgelehnt: `privileged`, `network_mode: host`, `pid`/`ipc: host`, `cap_add`, `devices`, Host-Ordner außerhalb des Repos, `env_file` außerhalb des Repos, weitere veröffentlichte Ports.
+   - `.factory/setup.json`: `install` und `checks` decken **beide** Teile ab (z. B. `"lint-frontend": "cd frontend && npm run lint"`, `"test-backend": "cd backend && uv run pytest"`). `dev` startet **beide** Teile ohne Docker (die Abnahme testet damit im Job-Container) und macht alles unter `$PORT` erreichbar, `/api` an das Backend (z. B. Angular-Proxy-Konfiguration oder Startskript `.factory/dev.sh`). `preview` kann entfallen.
+   - Ein Teil ohne Node (z. B. Python) läuft im Job-Image (Node + Python mit `uv`). Andere Laufzeiten brauchen `.factory/Dockerfile` (Schritt 6).
+5. **Produktions-Image:** `Dockerfile` im Hauptordner (mehrstufig, ohne Root, Port 3000, startet die gebaute App), dazu `.dockerignore`. Bei Next.js `output: "standalone"` in `next.config.*` und im Image `node server.js`. Die CI aus dem Template baut daraus bei jedem Push auf main `ghcr.io/<org>/<repo>:main`. Das Deployment-Ziel aus der Rückfrage in `docs/stack.md` (Abschnitt „Deployment“) und in der README („Build und Deployment“) festhalten.
+6. Laufzeit, die das Job-Image nicht hat (es hat Node und Python mit `uv`): `.factory/Dockerfile` auf Basis von `software-factory-job:latest` anlegen. Die Checks laufen dann erst beim ersten Bau; das ist in Ordnung.
+7. `package-lock.json` (bzw. die Lock-Datei des Stacks) committen, `node_modules` nie.
+8. Keine Zugangsdaten anlegen und keine Konten bei Drittanbietern erstellen. Was der Mensch selbst einrichten muss (z. B. Supabase-Projekt, Keys), kommt als Checkliste in die Abschlussmeldung und in `docs/stack.md`.
 
 ## 5. Prüfen und pushen
 1. Alles committen: `chore: Projekt eingerichtet (PRD, Stack, Design-System, Feature-Karte, Grundgerüst)`

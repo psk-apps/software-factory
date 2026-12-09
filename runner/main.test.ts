@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
 import {
-  appRepoName, buildPrompt, isApproval, readmeWithPreview, previewReady, mergedFeatures, readmeWithFeatures, setIndexStatus, isBugReport, needsSpec, verifySignature, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
+  appRepoName, buildPrompt, composeProblems, isApproval, readmeWithPreview, previewReady, mergedFeatures, readmeWithFeatures, setIndexStatus, isBugReport, needsSpec, verifySignature, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
   requestedAppName, reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
@@ -477,4 +477,66 @@ test("README: Link zur main-Vorschau unter der Überschrift, danach nur ersetzen
   assert.equal(readmeWithPreview(neu, "http://h:4101"), null);
   const anders = readmeWithPreview(neu, "http://h:4102")!;
   assert.ok(anders.includes("http://h:4102/") && !anders.includes("4101"));
+});
+
+// ---------- Vorschau mit docker compose ----------
+
+const hasCompose = spawnSync("docker", ["compose", "version"]).status === 0;
+function composeConfig(yml: string, setup?: (dir: string) => void) {
+  const dir = mkdtempSync(join(tmpdir(), "compose-"));
+  mkdirSync(join(dir, "app", "frontend"), { recursive: true });
+  mkdirSync(join(dir, "app", "backend"), { recursive: true });
+  setup?.(join(dir, "app"));
+  writeFileSync(join(dir, "app", "docker-compose.yml"), yml);
+  const r = spawnSync("docker", ["compose", "-f", join(dir, "app", "docker-compose.yml"), "-p", "t", "config", "--no-env-resolution", "--format", "json"],
+    { env: { ...process.env, APP_PORT: "127.0.0.1:5101" }, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  return { config: JSON.parse(r.stdout), dir: join(dir, "app") };
+}
+const GOOD = `services:
+  frontend:
+    build: ./frontend
+    image: ghcr.io/o/x-frontend:main
+    ports: ["\${APP_PORT:-8080}:80"]
+    environment: { BACKEND_URL: "http://backend:5000" }
+  backend:
+    build: ./backend
+    image: ghcr.io/o/x-backend:main
+    volumes: ["data:/data", "./backend/seed:/seed:ro"]
+volumes:
+  data:
+`;
+
+test("Compose-Vorschau: Frontend + Backend ist erlaubt, Einstieg ist der Dienst mit APP_PORT", { skip: !hasCompose }, () => {
+  const { config, dir } = composeConfig(GOOD);
+  assert.deepEqual(composeProblems(config, dir, 5101), { problems: [], entry: "frontend" });
+});
+
+test("Compose-Vorschau: gefährliche Einstellungen werden abgelehnt", { skip: !hasCompose }, () => {
+  const bad = (extra: string) => {
+    const { config, dir } = composeConfig(GOOD.replace("    environment: { BACKEND_URL", extra + "\n    environment: { BACKEND_URL"));
+    return composeProblems(config, dir, 5101).problems.join("\n");
+  };
+  assert.match(bad("    privileged: true"), /privileged/);
+  assert.match(bad('    volumes: ["/:/host"]'), /außerhalb des Projekts/);
+  assert.match(bad('    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]'), /außerhalb des Projekts/);
+  assert.match(bad("    network_mode: host"), /network_mode/);
+  assert.match(bad("    pid: host"), /pid/);
+  assert.match(bad('    cap_add: ["SYS_ADMIN"]'), /cap_add/);
+  assert.match(bad('    env_file: ["/etc/software-factory/secrets.env"]'), /env_file/);
+  const ctx = composeConfig(GOOD.replace("    build: ./frontend", '    build: { context: "/" }'));
+  assert.match(composeProblems(ctx.config, ctx.dir, 5101).problems.join(), /Build-Kontext/);
+});
+
+test("Compose-Vorschau: Link nach außerhalb und zusätzliche Ports werden abgelehnt", { skip: !hasCompose }, () => {
+  const { config, dir } = composeConfig(GOOD.replace("./backend/seed:/seed:ro", "./geheim:/g:ro").replace('volumes: ["data:/data"', 'ports: ["5000:5000"]\n    volumes: ["data:/data"'),
+    (d) => symlinkSync("/etc", join(d, "geheim")));
+  const r = composeProblems(config, dir, 5101).problems.join("\n");
+  assert.match(r, /außerhalb des Projekts/);
+  assert.match(r, /veröffentlicht Port 5000/);
+});
+
+test("Compose-Vorschau: ohne APP_PORT kein Einstieg", { skip: !hasCompose }, () => {
+  const { config, dir } = composeConfig(GOOD.replace('ports: ["\${APP_PORT:-8080}:80"]', 'expose: ["80"]'));
+  assert.match(composeProblems(config, dir, 5101).problems.join(), /APP_PORT/);
 });
