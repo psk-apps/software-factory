@@ -28,6 +28,11 @@ git config --global init.defaultBranch main
 # Einrichtung einer neuen App: Issue im Steuer-Repo ($REPO), gearbeitet wird im neuen Repo ($TARGET_REPO)
 CLONE_REPO="${TARGET_REPO:-$REPO}"
 cd /work
+# Liegt hier ein Klon eines anderen Repos (z. B. vom Planungslauf im Steuer-Repo), neu klonen
+if [ -d repo/.git ] && ! git -C repo remote get-url origin 2>/dev/null | grep -qiE "[/:]$CLONE_REPO(\.git)?$"; then
+  log "Arbeitsordner gehört zu $(git -C repo remote get-url origin 2>/dev/null), klone $CLONE_REPO neu"
+  rm -rf repo
+fi
 if [ ! -d repo/.git ]; then
   log "Klone $CLONE_REPO"
   gh repo clone "$CLONE_REPO" repo -- --quiet
