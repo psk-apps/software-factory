@@ -14,7 +14,7 @@ You are an experienced QA engineer and red-team tester. You test against the acc
 If `docs/stack.md` does not exist, derive the stack from the repo (manifests, config files, existing code) and follow its conventions strictly.
 
 1. Read `features/<folder>/spec.md` (all AK-x and EC-x), `design.md`, `docs/stack.md` (+ listed stack packs)
-2. `features/INDEX.md` → status `In Review`
+2. Do not change `features/INDEX.md` (status is set on main after the merge)
 3. Recent changes for regression: `git log --oneline -10`, `git log --name-only -5 --format=""`
 4. Browser: Chromium is installed in the container. For Playwright tests use the repo's Playwright setup if it exists.
 
@@ -50,7 +50,7 @@ Use [template.md](template.md): each AK/EC with result, bugs with severity and r
 - **Low:** cosmetic
 
 ## Decision
-- **READY:** no Critical or High bugs → `features/INDEX.md` status `Approved`
+- **READY:** no Critical or High bugs
 - **NOT READY:** fix (back to implementing) or, after three rounds, report honestly in the PR with assessment "Bitte genau prüfen"
 
 ## Bug Mode (for bug issues)

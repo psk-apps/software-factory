@@ -45,7 +45,7 @@ Neu → In Prüfung → (Rückfrage | Abgelehnt) → Freigegeben → In Arbeit (
 
 ## Status in `features/INDEX.md`
 
-`Planned` (Spec fertig, von dir) → `Architected` → `In Progress` → `In Review` → `Approved` (QA bestanden)
+`Roadmap` (geplant) → `Planned` (Spec fertig) → `Merged` (nach dem Merge, setzt der Runner auf main). Den Fortschritt dazwischen zeigt das Board; Feature-Branches ändern `features/INDEX.md` nicht (sonst Merge-Konflikte).
 
 ## Einen anderen Workflow verwenden
 

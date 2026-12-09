@@ -978,6 +978,40 @@ async function tickHub(cfg: Config, containers: Container[], slots: { free: numb
   }
 }
 
+// ---------- Feature-Karte nach dem Merge ----------
+// Feature-Branches ändern features/INDEX.md nicht (sonst Konflikte). Nach dem Merge setzt der Runner den Status
+// des Features direkt auf dem Standard-Branch auf „Merged“.
+
+/** Setzt in der Feature-Tabelle die Status-Spalte der Zeile mit dieser ID. Gibt null zurück, wenn es nichts zu ändern gibt. */
+export function setIndexStatus(index: string, id: string, status: string): string | null {
+  let changed = false;
+  const out = index.split("\n").map((line) => {
+    const cells = line.split("|");
+    // | ID | Feature | Status | Ordner |  → cells: ["", ID, Feature, Status, Ordner, ""]
+    if (cells.length < 5 || cells[1].trim().toUpperCase() !== id.toUpperCase()) return line;
+    if (cells[3].trim() === status) return line;
+    cells[3] = ` ${status} `;
+    changed = true;
+    return cells.join("|");
+  }).join("\n");
+  return changed ? out : null;
+}
+
+async function markMerged(repo: string, issue: Issue) {
+  const id = issue.title.match(/^\s*(PROJ-\d+)\b/i)?.[1]?.toUpperCase();
+  if (!id) return;
+  try {
+    const file = JSON.parse(await gh(["api", `repos/${repo}/contents/features/INDEX.md`])) as { sha: string; content: string };
+    const next = setIndexStatus(Buffer.from(file.content.replace(/\s/g, ""), "base64").toString("utf8"), id, "Merged");
+    if (!next) return;
+    await gh(["api", "-X", "PUT", `repos/${repo}/contents/features/INDEX.md`,
+      "-f", `message=docs(${id}): Status Merged`, "-f", `content=${Buffer.from(next, "utf8").toString("base64")}`, "-f", `sha=${file.sha}`]);
+    log("index:merged", { repo, issue: issue.number, id });
+  } catch (e) {
+    log("index:error", { repo, issue: issue.number, error: String(e) }); // z. B. keine INDEX.md im Repo
+  }
+}
+
 // ---------- Freigabe per Kommentar und Konflikte ----------
 // Im Status Review: Ein Kommentar wie `/merge` oder „passt“ gibt den PR frei, die Factory mergt ihn.
 // Hat der PR Konflikte mit main, löst ein Bau-Lauf sie (auch ohne Freigabe), danach folgen Abnahme und ggf. der Merge.
@@ -1130,6 +1164,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (await findPr(repo, issue.number, "merged")) {
       mergedNow = true;
       await setStage(repo, issue, "done");
+      await markMerged(repo, issue);
       await syncBoard(cfg, issue.url, "done");
       rmSync(jobDir(cfg, repo, issue.number), { recursive: true, force: true });
       rmSync(scenarioDir(cfg, repo, issue.number), { recursive: true, force: true });

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
 import {
-  appRepoName, buildPrompt, isApproval, isBugReport, needsSpec, verifySignature, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
+  appRepoName, buildPrompt, isApproval, setIndexStatus, isBugReport, needsSpec, verifySignature, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
   requestedAppName, reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
@@ -425,4 +425,15 @@ test("Webhook nur mit gültiger Signatur", () => {
   assert.equal(verifySignature("geheim", body + " ", sig), false);
   assert.equal(verifySignature("geheim", body, null), false);
   assert.equal(verifySignature("", body, sig), false);
+});
+
+// ---------- Feature-Karte ----------
+
+test("Status in der Feature-Tabelle setzen", () => {
+  const index = "# Features\n\n| ID | Feature | Status | Ordner |\n|----|---------|--------|--------|\n| PROJ-1 | A | In Review | features/PROJ-1-a/ |\n| PROJ-12 | B | Planned | features/PROJ-12-b/ |\n";
+  const next = setIndexStatus(index, "PROJ-1", "Merged")!;
+  assert.ok(next.includes("| PROJ-1 | A | Merged | features/PROJ-1-a/ |"));
+  assert.ok(next.includes("| PROJ-12 | B | Planned |"));
+  assert.equal(setIndexStatus(next, "PROJ-1", "Merged"), null);
+  assert.equal(setIndexStatus(index, "PROJ-9", "Merged"), null);
 });
