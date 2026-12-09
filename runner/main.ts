@@ -877,7 +877,8 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
   const max = cfg.preview.max ?? 1;
   let previews = (await listPreviews()).filter((p) => p.repo === repo);
   const wanted = new Map<number, { url: string; number: number; sha: string }>();
-  for (const issue of issues.filter((i) => stageOf(i) === "review")) {
+  // Vorschau, solange der PR offen ist: auch während Rückfragen, Nacharbeit oder erneuter Abnahme (neu gebaut nur bei neuem Stand)
+  for (const issue of issues.filter((i) => ["review", "question", "working", "accepting", "failed"].includes(stageOf(i) ?? ""))) {
     const pr = JSON.parse(await gh(["pr", "list", "-R", repo, "--head", `factory/${issue.number}`, "--state", "open", "--json", "number,url,headRefOid"]))[0];
     if (pr) wanted.set(issue.number, { url: pr.url, number: pr.number, sha: pr.headRefOid });
   }
