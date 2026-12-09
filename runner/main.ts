@@ -726,7 +726,7 @@ export function caddyConfig(cfg: Config, slots: number[], hash: string): string 
   const blocks = slots.map((slot) =>
     `${domain ? `${domain}:${PREVIEW_PORT(slot)}` : `:${PREVIEW_PORT(slot)}`} {\n  basic_auth {\n    factory ${hash}\n  }\n  reverse_proxy 127.0.0.1:${INTERNAL_PORT(slot)}\n}`);
   // Dashboard auf festem Port
-  blocks.unshift(`${domain ? `${domain}:4000` : ":4000"} {\n  basic_auth {\n    factory ${hash}\n  }\n  reverse_proxy 127.0.0.1:${cfg.dashboard?.port ?? 8788}\n}`);
+  blocks.unshift(`${domain ? `${domain}:4000` : ":4000"} {\n  basic_auth {\n    factory ${hash}\n  }\n  reverse_proxy 127.0.0.1:${cfg.dashboard?.port ?? 8788} {\n    flush_interval -1\n  }\n}`);
   if (domain) blocks.unshift(`${domain} {\n  respond "Software Factory: Vorschauen laufen auf eigenen Ports." 200\n}`);
   return `${global}\n\n${blocks.join("\n\n")}\n`;
 }
@@ -1754,6 +1754,29 @@ const DASH_TOKEN = randomBytes(16).toString("hex");
 type DashRepoData = { url: string; prs: (DashItem & { head: string })[]; issues: DashItem[]; previewIssue?: DashItem };
 const dash = { at: 0, dirty: true, loaded: false, repos: new Map<string, DashRepoData>(), hubIssues: [] as DashItem[], message: "", messageAt: 0 };
 
+// Live-Updates: offene Dashboard-Seiten hören auf /events. Geändert hat sich etwas, wenn die angezeigten Daten
+// (ohne Uhrzeit) anders sind als beim letzten Mal; geprüft nach jeder GitHub-Aktualisierung und alle 5 Sekunden lokal.
+const dashClients = new Set<ReadableStreamDefaultController<Uint8Array>>();
+let dashSig = "";
+const sseEncoder = new TextEncoder();
+function dashSend(chunk: string) {
+  for (const c of dashClients) { try { c.enqueue(sseEncoder.encode(chunk)); } catch { dashClients.delete(c); } }
+}
+export function dashSignature(d: DashData): string {
+  const { updatedAt: _u, token: _t, ...rest } = d;
+  return JSON.stringify(rest);
+}
+async function pushDashboard(cfg: Config) {
+  if (!dashClients.size) { dashSig = ""; return; }
+  const sig = dashSignature(await dashboardData(cfg));
+  if (sig !== dashSig) {
+    const first = dashSig === "";
+    dashSig = sig;
+    if (!first) dashSend("data: update\n\n");
+  }
+}
+let dashKick: (() => void) | null = null;
+
 let dashRefresh: Promise<void> | null = null;
 /** Holt die GitHub-Daten fürs Dashboard (höchstens alle 2 Minuten, sofort wenn „dirty"). Läuft im eigenen Takt,
  *  damit ein langer Durchlauf der Hauptschleife die Liste nicht leer lässt. Schlägt ein Repo fehl, bleiben seine
@@ -1793,6 +1816,7 @@ async function doRefreshDashboard(cfg: Config, repos: string[]) {
   }));
   dash.repos = next;
   dash.loaded = true;
+  await pushDashboard(cfg).catch(() => {});
   if (cfg.hub) {
     try {
       const hubIssues = JSON.parse(await gh(["issue", "list", "-R", cfg.hub.repo, "--label", NEW_APP_LABEL[0], "--state", "open", "--json", "number,title,url,labels", "--limit", "30"])) as Issue[];
@@ -1841,14 +1865,32 @@ function startDashboard(cfg: Config) {
   };
   void refresh();
   setInterval(() => void refresh(), 30_000);
+  // Vorschauen starten/werden fertig ohne GitHub-Ereignis: lokal prüfen (nur docker und Port, kein GitHub)
+  setInterval(() => void pushDashboard(cfg).catch(() => {}), 5_000);
+  setInterval(() => dashSend("event: ping\ndata: \n\n"), 25_000);
+  // Webhook: kurz warten (GitHub liefert neue Daten mit kleiner Verzögerung), dann sofort neu laden
+  let kickTimer: ReturnType<typeof setTimeout> | null = null;
+  dashKick = () => {
+    if (kickTimer) clearTimeout(kickTimer);
+    kickTimer = setTimeout(() => { kickTimer = null; dash.dirty = true; void refresh(); }, 2_000);
+  };
   const port = cfg.dashboard?.port ?? 8788;
   const isAndroid = (req: Request) => /Android/i.test(req.headers.get("user-agent") ?? "");
   const back = (msg: string) => { dash.message = msg; dash.messageAt = Date.now(); return new Response(null, { status: 303, headers: { location: "/" } }); };
   Bun.serve({
-    hostname: "127.0.0.1", port,
+    hostname: "127.0.0.1", port, idleTimeout: 0, // SSE-Verbindungen offen halten
     async fetch(req) {
       const url = new URL(req.url);
       try {
+        if (req.method === "GET" && url.pathname === "/events") {
+          let ctrl: ReadableStreamDefaultController<Uint8Array>;
+          const stream = new ReadableStream<Uint8Array>({
+            start(c) { ctrl = c; dashClients.add(c); c.enqueue(sseEncoder.encode("retry: 3000\n\n")); void pushDashboard(cfg).catch(() => {}); },
+            cancel() { dashClients.delete(ctrl); },
+          });
+          req.signal.addEventListener("abort", () => dashClients.delete(ctrl));
+          return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" } });
+        }
         if (req.method === "GET" && url.pathname === "/") {
           return new Response(renderDashboard(await dashboardData(cfg), { android: isAndroid(req) }), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
         }
@@ -1863,7 +1905,7 @@ function startDashboard(cfg: Config) {
             const issueUrl = (await gh(["issue", "create", "-R", repo, "--title", "Vorschau von main", "--label", "preview",
               "--body", "Gestartet über das Dashboard der Software Factory. Issue schließen beendet die Vorschau."])).trim();
             log("dashboard:preview-start", { repo, issue: issueUrl });
-            dash.dirty = true; wake();
+            dash.dirty = true; wake(); dashKick?.();
             return back(`Vorschau für <b>${esc(repo)}</b> wird gebaut (1–2 Minuten): <a href="${esc(githubHref(issueUrl, isAndroid(req)))}">Issue</a>`);
           }
           const n = Number(form.get("issue"));
@@ -1871,7 +1913,7 @@ function startDashboard(cfg: Config) {
           if (!Number.isInteger(n) || !issue.labels.some((l) => l.name === "preview")) return new Response("kein Vorschau-Issue", { status: 400 });
           await gh(["issue", "close", String(n), "-R", repo, "--comment", "Über das Dashboard beendet."]);
           log("dashboard:preview-stop", { repo, issue: n });
-          dash.dirty = true; wake();
+          dash.dirty = true; wake(); dashKick?.();
           return back(`Vorschau für <b>${esc(repo)}</b> wird beendet.`);
         }
         return new Response("not found", { status: 404 });
@@ -1927,7 +1969,7 @@ function startWebhook(cfg: Config) {
         return new Response("invalid signature", { status: 401 });
       }
       const event = req.headers.get("x-github-event") ?? "";
-      if (WAKE_EVENTS.has(event)) { dash.dirty = true; wake(); }
+      if (WAKE_EVENTS.has(event)) { dash.dirty = true; wake(); dashKick?.(); }
       return new Response("ok", { status: 202 });
     },
   });
