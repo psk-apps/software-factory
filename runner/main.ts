@@ -1570,6 +1570,31 @@ async function dependencyMerged(repo: string, dep: string): Promise<boolean> {
   return false;
 }
 
+/** Neuer Titel „PROJ-x: Name“ für ein Issue ohne ID im Titel (null = nichts zu tun). Der Name kommt aus der Überschrift der Spec
+ *  („# PROJ-9: Mobiles Menü mit Animation“), sonst bleibt der bisherige Titel. */
+export function titleWithId(title: string, specPath: string | null, specText = ""): string | null {
+  if (/^\s*PROJ-\d+\b/i.test(title)) return null;
+  const id = specPath?.split("/").find((part) => /^PROJ-\d+/i.test(part))?.match(/^(PROJ-\d+)/i)?.[1]?.toUpperCase();
+  if (!id) return null;
+  const heading = specText.match(/^#\s*PROJ-\d+\s*[:\-–]\s*(.+?)\s*$/im)?.[1];
+  return `${id}: ${heading ?? title.trim()}`;
+}
+const titleRenamed = new Set<string>();
+async function ensureTitleId(cfg: Config, repo: string, issue: Issue) {
+  const key = `${repo}#${issue.number}`;
+  if (titleRenamed.has(key) || /^\s*PROJ-\d+\b/i.test(issue.title)) return;
+  const path = specPathOf(cfg, issue);
+  if (!path) return;
+  const text = await gh(["api", `repos/${repo}/contents/${path}`, "--jq", ".content"])
+    .then((c) => Buffer.from(c.replace(/\s/g, ""), "base64").toString("utf8")).catch(() => "");
+  const title = titleWithId(issue.title, path, text);
+  titleRenamed.add(key); // höchstens einmal pro Issue und Runner-Start
+  if (!title) return;
+  await gh(["issue", "edit", String(issue.number), "-R", repo, "--title", title]);
+  issue.title = title;
+  log("title:renamed", { repo, issue: issue.number, title });
+}
+
 /** Pfad der Spec aus dem Issue: letzte Zeile `Spec: <pfad>` im Text oder in Kommentaren berechtigter Personen. */
 export function specPathOf(cfg: Config, issue: Issue): string | null {
   // Text des Issues, Antworten berechtigter Personen und die Meldung „Spec angelegt“ der Factory
@@ -1666,6 +1691,11 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
   for (const issue of issues) {
     const legacy = LEGACY[stageOf(issue) ?? ""];
     if (legacy) await setStage(repo, issue, legacy);
+  }
+
+  // Titel mit Feature-ID versehen („PROJ-9: …“), sobald eine Spec existiert: Abhängigkeiten und Status-Pflege finden Issues darüber
+  for (const issue of issues) {
+    await ensureTitleId(cfg, repo, issue).catch((e) => log("title:error", { repo, issue: issue.number, error: String(e) }));
   }
 
   // Review abgeschlossen: PR gemergt → Fertig

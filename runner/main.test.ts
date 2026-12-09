@@ -808,3 +808,13 @@ test("Feature-ID eines Issues: Titel, Spec-Pfad oder PR", async () => {
   assert.equal(featureIdOf({ title: "x" }, { headRefName: "factory/9" }), null);
   assert.equal(featureIdOf({ title: "Fix NOPROJ-3" }), null);
 });
+
+test("Issue-Titel bekommt die Feature-ID aus der Spec", async () => {
+  const { titleWithId } = await import("./main.ts");
+  const spec = "# PROJ-9: Mobiles Menü mit Animation\n\n**Status:** Planned\n";
+  assert.equal(titleWithId("Menü mobil", "features/PROJ-9-menue-animation/spec.md", spec), "PROJ-9: Mobiles Menü mit Animation");
+  assert.equal(titleWithId("Menü mobil", "features/PROJ-9-menue-animation/spec.md"), "PROJ-9: Menü mobil", "ohne lesbare Spec: alter Titel");
+  assert.equal(titleWithId("PROJ-8: Verwaltung", "features/PROJ-8-x/spec.md", spec), null, "hat die ID schon");
+  assert.equal(titleWithId("Menü mobil", null), null, "noch keine Spec");
+  assert.equal(titleWithId("Menü mobil", "docs/spec.md"), null, "kein PROJ-Ordner");
+});
