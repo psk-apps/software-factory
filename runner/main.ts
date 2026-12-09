@@ -32,7 +32,8 @@ export type Config = {
   /** Verbesserungs-Lauf automatisch alle X Tage (zusätzlich zu `factory-improve`). Standard: aus */
   improve?: { everyDays?: number };
   /** Vorschau pro PR mit Passwortschutz (Nutzer "factory"). Mit domain über HTTPS, sonst http://<host>:<4000+slot> */
-  preview?: { host: string; domain?: string; password: string; max?: number; memory?: string };
+  /** main: dauerhafte Vorschau des Standard-Branches je Repo (Port 4101, 4102 … fest pro Repo). */
+  preview?: { host: string; domain?: string; password: string; max?: number; memory?: string; main?: boolean };
   /** Organisations-Modus: Alle Repos der Organisation mit diesem Topic werden automatisch angebunden (Labels, Board). */
   org?: { name: string; topic?: string };
   /** Steuer-Repo für neue Apps: Issues mit Label `new-app` legen ein Repo aus dem Template an und richten es ein. */
@@ -730,6 +731,40 @@ async function writeCaddy(cfg: Config, previews: Preview[]) {
 
 const previewDir = (cfg: Config, name: string) => join(cfg.dataDir, "previews", name);
 
+// Dauerhafte Vorschau von main: fester Platz je Repo ab 101 (Port 4101 …), damit der Link gleich bleibt
+const MAIN_SLOT_BASE = 100;
+function mainSlot(cfg: Config, repo: string): number {
+  const file = join(cfg.dataDir, "main-previews.json");
+  let map: Record<string, number> = {};
+  try { map = JSON.parse(readFileSync(file, "utf8")); } catch {}
+  if (!map[repo]) {
+    const used = new Set(Object.values(map));
+    let slot = MAIN_SLOT_BASE + 1;
+    while (used.has(slot)) slot++;
+    map[repo] = slot;
+    mkdirSync(cfg.dataDir, { recursive: true });
+    writeFileSync(file, JSON.stringify(map, null, 2));
+  }
+  return map[repo];
+}
+
+const PREVIEW_START = "<!-- factory:preview:start -->";
+const PREVIEW_END = "<!-- factory:preview:end -->";
+/** Link zur main-Vorschau in der README (zwischen Markern, sonst unter der ersten Überschrift). null = keine Änderung. */
+export function readmeWithPreview(readme: string, link: string): string | null {
+  const block = `${PREVIEW_START}\n**Vorschau (main):** ${link}/ (Login \`factory\`, nur über Tailscale bzw. mit Passwort)\n${PREVIEW_END}`;
+  let next: string;
+  if (readme.includes(PREVIEW_START) && readme.includes(PREVIEW_END)) {
+    next = readme.replace(new RegExp(`${PREVIEW_START}[\\s\\S]*?${PREVIEW_END}`), block);
+  } else {
+    const lines = readme.split("\n");
+    const h = lines.findIndex((l) => /^#\s/.test(l));
+    lines.splice(h + 1, 0, "", block);
+    next = lines.join("\n");
+  }
+  return next === readme ? null : next;
+}
+
 /** Startet/aktualisiert Vorschauen für offene Factory-PRs und räumt alte weg. */
 async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
   if (!cfg.preview) return;
@@ -741,6 +776,17 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     if (pr) wanted.set(issue.number, { url: pr.url, number: pr.number, sha: pr.headRefOid });
   }
 
+  // Dauerhafte Vorschau von main (Eintrag 0)
+  let defaultBranch = "main";
+  if (cfg.preview.main) {
+    try {
+      defaultBranch = (await gh(["api", `repos/${repo}`, "--jq", ".default_branch"])).trim() || "main";
+      const sha = (await gh(["api", `repos/${repo}/commits/${defaultBranch}`, "--jq", ".sha"])).trim();
+      const hasSetup = await gh(["api", `repos/${repo}/contents/.factory/setup.json?ref=${defaultBranch}`, "--jq", ".sha"]).then(() => true).catch(() => false);
+      if (sha && hasSetup) wanted.set(0, { url: "", number: 0, sha });
+    } catch (e) { log("preview:main-error", { repo, error: String(e) }); }
+  }
+
   let changed = !caddyFresh;
   // Weg mit Vorschauen ohne offenen PR, mit altem Stand oder abgestürzt
   for (const p of previews) {
@@ -748,7 +794,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     if (!w || w.sha !== p.sha || !p.running) {
       await docker(["rm", "-f", p.name]).catch(() => {});
       rmSync(previewDir(cfg, p.name), { recursive: true, force: true });
-      log("preview:stopped", { repo, issue: p.issue, reason: !w ? "kein offener PR" : w.sha !== p.sha ? "neuer Stand" : "abgestürzt" });
+      log("preview:stopped", { repo, issue: p.issue, reason: !w ? (p.issue === 0 ? "main-Vorschau aus" : "kein offener PR") : w.sha !== p.sha ? "neuer Stand" : "abgestürzt" });
       changed = true;
     }
   }
@@ -758,10 +804,10 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
 
   for (const [issueNr, pr] of wanted) {
     if (previews.some((p) => p.issue === issueNr)) continue;
-    const slot = Array.from({ length: max }, (_, i) => i + 1).find((s) => !usedSlots.has(s));
+    const slot = issueNr === 0 ? mainSlot(cfg, repo) : Array.from({ length: max }, (_, i) => i + 1).find((s) => !usedSlots.has(s));
     if (!slot) { log("preview:no-slot", { repo, issue: issueNr }); continue; }
     usedSlots.add(slot);
-    const name = `sf-preview-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}-${issueNr}`;
+    const name = `sf-preview-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}-${issueNr === 0 ? "main" : issueNr}`;
     const image = await imageFor(cfg, repo);
 
     // 1. Quellcode in einem kurzen Container mit GitHub-Zugang holen …
@@ -770,7 +816,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     mkdirSync(src, { recursive: true });
     chownSync(src, CONTAINER_UID, CONTAINER_UID);
     const ghToken = (await gh(["auth", "token"])).trim();
-    await docker(["run", "--rm", "-e", `REPO=${repo}`, "-e", `BRANCH=factory/${issueNr}`, "-e", "GH_TOKEN",
+    await docker(["run", "--rm", "-e", `REPO=${repo}`, "-e", `BRANCH=${issueNr === 0 ? defaultBranch : `factory/${issueNr}`}`, "-e", "GH_TOKEN",
       "-v", `${src}:/src`, "--entrypoint", "bash", image, "-c",
       `gh auth setup-git >/dev/null && gh repo clone "$REPO" /src/app -- --quiet --depth 1 --branch "$BRANCH"`], { GH_TOKEN: ghToken });
 
@@ -783,7 +829,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
       "-v", `${src}/app:/app`, "--entrypoint", "/factory/preview.sh", image]);
     changed = true;
     const link = previewLink(cfg, slot);
-    log("preview:started", { repo, issue: issueNr, pr: pr.number, url: link });
+    log("preview:started", { repo, issue: issueNr, ...(issueNr ? { pr: pr.number } : { branch: defaultBranch }), url: link });
 
   }
 
@@ -799,6 +845,15 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     const key = `${repo}#${pr.number}@${link}@${p.sha}`;
     if (previewNoticePosted.has(key)) continue;
     if (!(await previewReady(p.slot))) continue; // App baut noch: nächster Durchlauf
+    if (p.issue === 0) {
+      // main-Vorschau: Link einmal in die README, kein Kommentar
+      try {
+        if (await updateFile(repo, "README.md", (t) => readmeWithPreview(t, link), "docs: Link zur Vorschau von main")) log("readme:preview", { repo, url: link });
+      } catch (e) { log("readme:error", { repo, error: String(e) }); }
+      previewNoticePosted.add(key);
+      log("preview:ready", { repo, branch: defaultBranch, url: link, sha: p.sha.slice(0, 7) });
+      continue;
+    }
     const text = `### 🔍 Vorschau läuft\n\n${link}/\n\nStand \`${p.sha.slice(0, 7)}\` · Login: \`factory\` · Passwort: steht in \`/etc/software-factory/config.json\` auf dem Server.\n\n_Nach Merge oder Schließen des PRs wird sie entfernt._`;
     const prComments = JSON.parse(await gh(["pr", "view", String(pr.number), "-R", repo, "--json", "comments"])).comments as Comment[];
     if (!hasNotice(prComments, link, p.sha)) await gh(["pr", "comment", String(pr.number), "-R", repo, "--body-file", "-"], `${MARK}preview -->\n${text}`);

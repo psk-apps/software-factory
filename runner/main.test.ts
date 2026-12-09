@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
 import {
-  appRepoName, buildPrompt, isApproval, previewReady, mergedFeatures, readmeWithFeatures, setIndexStatus, isBugReport, needsSpec, verifySignature, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
+  appRepoName, buildPrompt, isApproval, readmeWithPreview, previewReady, mergedFeatures, readmeWithFeatures, setIndexStatus, isBugReport, needsSpec, verifySignature, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
   requestedAppName, reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
@@ -468,4 +468,13 @@ test("Vorschau gilt erst als bereit, wenn die App antwortet", async () => {
     status = 307;
     assert.equal(await previewReady(slot), true); // Weiterleitung zählt als bereit
   } finally { server.close(); }
+});
+
+test("README: Link zur main-Vorschau unter der Überschrift, danach nur ersetzen", () => {
+  const neu = readmeWithPreview("# App\n\nText", "http://h:4101")!;
+  assert.ok(neu.startsWith("# App\n\n<!-- factory:preview:start -->\n**Vorschau (main):** http://h:4101/"));
+  assert.ok(neu.includes("Text"));
+  assert.equal(readmeWithPreview(neu, "http://h:4101"), null);
+  const anders = readmeWithPreview(neu, "http://h:4102")!;
+  assert.ok(anders.includes("http://h:4102/") && !anders.includes("4101"));
 });

@@ -24,9 +24,11 @@ Triff sinnvolle Standard-Entscheidungen selbst und schreib sie als Annahmen auf.
   - API oder Datenverarbeitung ohne Oberfläche → Python mit `uv`, FastAPI falls HTTP, pytest.
   - Andere Laufzeit (PHP, Ruby, Go, Java …) nur, wenn der Mensch sie verlangt.
 - **Design:** Ohne Vorgabe ein schlichtes, gut lesbares System vorschlagen (eine Akzentfarbe, Systemschrift, mobil zuerst).
-- **Rückfrage nötig**, wenn z. B. unklar ist, ob Nutzer-Konten gebraucht werden, ob Daten geteilt werden, oder wenn der Auftrag nur aus einem Wort besteht. Dann:
-  `factory-report question "<was du verstanden hast, 2–3 Sätze>" --question "<eine Entscheidung mit 2–3 Optionen und deiner Empfehlung>"` und beenden.
-  Maximal eine Frage pro Lauf. Erst fragen, dann bauen: kein halbes Grundgerüst pushen.
+- **Deployment wird immer im Issue geklärt**, außer der Auftrag oder eine Antwort legt es schon fest: Wo soll die App später laufen? Optionen z. B. „noch offen (nur Image bauen)“, „VPS mit Docker und Watchtower“, „NAS/Homelab“, „Vercel o. ä.“ (passend zum Stack), mit deiner Empfehlung. Das Image baut die CI ohnehin (`.github/workflows/ci.yml` aus dem Template).
+- **Weitere Rückfrage nötig**, wenn z. B. unklar ist, ob Nutzer-Konten gebraucht werden, ob Daten geteilt werden, oder wenn der Auftrag nur aus einem Wort besteht.
+- Fragen stellst du in **einer** Runde (höchstens 3, jede mit Vorschlag, Format wie im Skill `spec-interview`):
+  `factory-report question "<was du verstanden hast, 2–3 Sätze>" --question "<Fragen>"` und beenden.
+  Erst fragen, dann bauen: kein halbes Grundgerüst pushen. Bei „Alle Vorschläge übernehmen“ gelten deine Empfehlungen.
 
 ## 3. Dokumente schreiben
 Sprache: wie der Auftrag (Standard Deutsch). Halte dich an die Vorlagen im Repo.
@@ -52,6 +54,9 @@ Sprache: wie der Auftrag (Standard Deutsch). Halte dich an die Vorlagen im Repo.
    ## Lokal starten
    <Befehle aus .factory/setup.json, z. B. npm ci, npm run dev>
 
+   ## Build und Deployment
+   <CI: Checks bei jedem PR, Image ghcr.io/<org>/<repo>:main bei jedem Push auf main; Deployment-Ziel aus der Rückfrage; docker run-Beispiel>
+
    ## Technik und Datenschutz
    <Stack in einer Zeile, Datenhaltung, Verweis auf docs/stack.md>
 
@@ -73,9 +78,10 @@ Sprache: wie der Auftrag (Standard Deutsch). Halte dich an die Vorlagen im Repo.
      "checks": { "lint": "npm run lint", "typecheck": "npx tsc --noEmit", "test": "npm test", "build": "npm run build" }
    }
    ```
-4. Laufzeit, die das Job-Image nicht hat (es hat Node und Python mit `uv`): `.factory/Dockerfile` auf Basis von `software-factory-job:latest` anlegen. Die Checks laufen dann erst beim ersten Bau; das ist in Ordnung.
-5. `package-lock.json` (bzw. die Lock-Datei des Stacks) committen, `node_modules` nie.
-6. Keine Zugangsdaten anlegen und keine Konten bei Drittanbietern erstellen. Was der Mensch selbst einrichten muss (z. B. Supabase-Projekt, Keys), kommt als Checkliste in die Abschlussmeldung und in `docs/stack.md`.
+4. **Produktions-Image:** `Dockerfile` im Hauptordner (mehrstufig, ohne Root, Port 3000, startet die gebaute App), dazu `.dockerignore`. Bei Next.js `output: "standalone"` in `next.config.*` und im Image `node server.js`. Die CI aus dem Template baut daraus bei jedem Push auf main `ghcr.io/<org>/<repo>:main`. Das Deployment-Ziel aus der Rückfrage in `docs/stack.md` (Abschnitt „Deployment“) und in der README („Build und Deployment“) festhalten.
+5. Laufzeit, die das Job-Image nicht hat (es hat Node und Python mit `uv`): `.factory/Dockerfile` auf Basis von `software-factory-job:latest` anlegen. Die Checks laufen dann erst beim ersten Bau; das ist in Ordnung.
+6. `package-lock.json` (bzw. die Lock-Datei des Stacks) committen, `node_modules` nie.
+7. Keine Zugangsdaten anlegen und keine Konten bei Drittanbietern erstellen. Was der Mensch selbst einrichten muss (z. B. Supabase-Projekt, Keys), kommt als Checkliste in die Abschlussmeldung und in `docs/stack.md`.
 
 ## 5. Prüfen und pushen
 1. Alles committen: `chore: Projekt eingerichtet (PRD, Stack, Design-System, Feature-Karte, Grundgerüst)`
