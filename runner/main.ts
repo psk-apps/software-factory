@@ -777,6 +777,8 @@ export function readmeWithPreview(readme: string, link: string): string | null {
 
 const COMPOSE_FILES = ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"];
 const composeStarting = new Set<string>();
+/** Eine Compose-Vorschau ist fertig gebaut: Caddy beim nächsten Durchlauf neu laden (vorher gab es den Container noch nicht). */
+let caddyDirty = false;
 const composeRejected = new Set<string>();
 
 /** Liegt der Pfad (nach Auflösen von Links) innerhalb des Projektordners? */
@@ -851,7 +853,7 @@ async function startComposePreview(cfg: Config, repo: string, issueNr: number, s
   composeStarting.add(project);
   log("preview:compose-building", { repo, issue: issueNr, project, services: Object.keys(config.services) });
   docker(["compose", "-f", file, "-f", overrideFile, "-p", project, "up", "-d", "--build", "--remove-orphans"], env, 30 * 60_000)
-    .then(() => log("preview:compose-up", { repo, issue: issueNr, project }))
+    .then(() => { caddyDirty = true; log("preview:compose-up", { repo, issue: issueNr, project }); wake(); })
     .catch(async (e) => {
       // Nicht bei jedem Durchlauf neu bauen: erst mit einem neuen Stand wieder versuchen
       composeRejected.add(`${project}@${sha}`);
@@ -985,7 +987,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     previewNoticePosted.add(key);
     log("preview:ready", { repo, issue: p.issue, url: link, sha: p.sha.slice(0, 7) });
   }
-  if (changed) await writeCaddy(cfg, await listPreviews());
+  if (changed || caddyDirty) { caddyDirty = false; await writeCaddy(cfg, await listPreviews()); }
 }
 
 // ---------- Verbesserungs-Lauf ----------
