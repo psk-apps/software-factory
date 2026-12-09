@@ -53,7 +53,7 @@ Fill in while the interview is fresh:
 - **Out of Scope** — everything that came up but was consciously excluded. The factory needs this to know what NOT to build.
 - **Product Decisions** — every scoping or UX decision with its rationale
 - **Open Questions** — anything unresolved, as `- [ ]`
-- **Dependencies** — every feature this spec relies on or refers to anywhere (user stories, acceptance criteria, edge cases, e.g. "hints from PROJ-2"), as `- PROJ-X (why)`. Check `features/INDEX.md`: is it merged on main or still open? The Software Factory will not start building until every listed feature is merged. Features that are only mentioned under Out of Scope are not dependencies.
+- **Dependencies** — every feature this spec relies on or refers to anywhere (user stories, acceptance criteria, edge cases, e.g. "hints from PROJ-2"), as `- PROJ-X (why)`. Check `features/INDEX.md`: is it merged on main or still open? The Software Factory will not start building until every listed feature is merged. Features that are only mentioned under Out of Scope are not dependencies. Strict format: one `- PROJ-X (why)` per line, or exactly `- Keine`; no other IDs in that section. If the spec replaces planned features, set their status in `features/INDEX.md` to `Verworfen (in PROJ-Y enthalten)`.
 
 **Acceptance criteria** in German, numbered, Given/When/Then:
 ```

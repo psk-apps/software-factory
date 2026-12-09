@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
 import {
-  appRepoName, buildPrompt, plannedAppName, composeProblems, isApproval, readmeWithPreview, previewReady, mergedFeatures, readmeWithFeatures, setIndexStatus, isBugReport, needsSpec, verifySignature, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
+  appRepoName, buildPrompt, discardedFeatures, plannedAppName, composeProblems, isApproval, readmeWithPreview, previewReady, mergedFeatures, readmeWithFeatures, setIndexStatus, isBugReport, needsSpec, verifySignature, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
   requestedAppName, reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
@@ -570,4 +570,12 @@ test("Prompt der Planung", () => {
   const p = buildPrompt(cfg(), "o/hub", { ...issue([]), title: "Neuer Stack Schreinerei" }, "plan", "new");
   assert.ok(p.includes("Phase: Planung"));
   assert.ok(p.includes("plan-app"));
+});
+
+test("Abhängigkeiten: Erwähnungen im Text zählen nicht, verworfene Features auch nicht", () => {
+  const spec = "# PROJ-5\n\n## Abhängigkeiten\n- Keine (deckt die Roadmap-Punkte PROJ-1 bis PROJ-4 ab, siehe Product Decisions)\n\n## User Stories\n";
+  assert.deepEqual(specDependencies(spec, "PROJ-5"), []);
+  assert.deepEqual(specDependencies("## Abhängigkeiten\n- PROJ-1 (wie PROJ-7 beschrieben)\n- PROJ-2: siehe PROJ-8\n"), ["PROJ-1", "PROJ-2"]);
+  const index = "| ID | Feature | Status | Ordner |\n|--|--|--|--|\n| PROJ-1 | A | Verworfen (in PROJ-5 enthalten) | |\n| PROJ-2 | B | Roadmap (abgedeckt durch PROJ-5) | |\n| PROJ-3 | C | Obsolet | |\n| PROJ-4 | D | Planned | x |\n";
+  assert.deepEqual([...discardedFeatures(index)].sort(), ["PROJ-1", "PROJ-2", "PROJ-3"]);
 });
