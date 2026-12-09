@@ -27,6 +27,10 @@ Deine Umgebung:
 7. **Nur aufräumen, was du gestartet hast.** Dev-Server auf freiem Port starten, PID merken, vor dem Ende stoppen. Nie Prozesse per Name beenden.
 8. **Technisch festgefahren heißt `failed`:** drei Fix-Runden am selben Fehler, kaputte Toolchain, Sackgasse → `factory-report failed "<Grund>"` und beenden.
 
+## Antworten per 👍
+
+Ein Kommentar des Factory-Accounts mit `<!-- software-factory-proxy: NAME -->` ist eine **Antwort des Menschen NAME** (per 👍 auf deinen letzten Kommentar), z. B. „Alle Vorschläge übernehmen“ oder „passt“. Behandle sie genau wie einen Kommentar dieser Person.
+
 ## Phase „Prüfung"
 
 Ziel: eine klare Entscheidung in wenigen Minuten. **Kein Code, keine Commits, kein Push.**

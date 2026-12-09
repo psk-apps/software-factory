@@ -17,6 +17,8 @@ Eine Software Factory mit Claude Code, die rund um die Uhr auf deinem eigenen Se
 
 Baut ein Feature auf einem anderen auf, das noch nicht gemergt ist (Abschnitt **Abhängigkeiten** der Spec, wird vor jedem Bau geprüft), wartet die Factory (Status **Wartet**) und macht nach dem Merge automatisch weiter. Den Vorschau-Link postet sie in den Pull Request und ins Issue.
 
+**Kurz antworten mit 👍:** Ein 👍 auf den letzten Kommentar der Factory heißt bei einer Rückfrage „Alle Vorschläge übernehmen“, bei einem Spec-Entwurf oder im Review „passt“ (dann mergt sie), nach einem Fehlschlag „Bitte erneut versuchen“. Die Factory schreibt die Antwort sichtbar ins Issue. Reaktionen lösen keinen Webhook aus, sie werden bei der nächsten Abfrage erkannt.
+
 Statt des Labels `factory` kannst du ein Issue auch einfach **dem Factory-Account zuweisen** (Assignees). Die Factory setzt das Label dann selbst. Im Steuer-Repo gilt das genauso für neue Apps (Label `new-app`).
 
 Bugs gehen auch ohne Spec: Issue mit Label `factory` anlegen und beschreiben, was falsch ist und was du erwartest.
