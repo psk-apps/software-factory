@@ -634,4 +634,6 @@ test("Dashboard: Vorschauen, Repos, Start-Knopf und sichere Ausgabe", async () =
   assert.ok(html.includes('action="/preview/stop"'), "Stopp-Knopf für Vorschau bei Bedarf");
   assert.ok(html.includes("Rückfrage"), "Status der Issues");
   assert.ok(html.includes('name="token" value="TOK"'));
+  assert.ok(html.includes('<a href="https://github.com/o/schreinerei/pull/2">'), "GitHub-Links ohne neuen Tab (öffnen in der App)");
+  assert.ok(html.includes('href="http://h:4001/" target="_blank"'), "Vorschau in neuem Tab");
 });

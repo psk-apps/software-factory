@@ -24,7 +24,10 @@ const STAGE_TEXT: Record<string, string> = {
 export const esc = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
-const a = (href: string, text: string) => `<a href="${esc(href)}" target="_blank" rel="noopener">${esc(text)}</a>`;
+// GitHub-Links ohne neuen Tab: Nur so übergibt das Handy sie an die GitHub-App. Vorschauen öffnen in einem neuen Tab.
+const a = (href: string, text: string) => /^https:\/\/github\.com\//.test(href)
+  ? `<a href="${esc(href)}">${esc(text)}</a>`
+  : `<a href="${esc(href)}" target="_blank" rel="noopener">${esc(text)}</a>`;
 const stage = (s?: string) => s ? `<span class="tag t-${esc(s)}">${esc(STAGE_TEXT[s] ?? s)}</span>` : "";
 const form = (action: string, token: string, fields: Record<string, string>, label: string, cls = "") =>
   `<form method="post" action="${esc(action)}">` +
