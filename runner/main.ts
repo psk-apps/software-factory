@@ -320,7 +320,7 @@ async function findPr(repo: string, n: number, state: "open" | "merged" | "all")
 // ---------- Organisations-Modus: Repos automatisch finden und anbinden ----------
 
 const preparedRepos = new Set<string>();
-let discovered: { at: number; repos: string[] } = { at: 0, repos: [] };
+let discovered: { at: number; repos: string[]; ok?: boolean } = { at: 0, repos: [] };
 
 /** Labels anlegen und mit dem Board verknüpfen. Einmal pro Repo und Runner-Start. */
 async function ensureRepo(cfg: Config, repo: string, extraLabels: [string, string, string][] = []) {
@@ -350,10 +350,11 @@ async function discoverRepos(cfg: Config): Promise<string[]> {
     const repos = list.map((r) => r.nameWithOwner);
     const fresh = repos.filter((r) => !discovered.repos.includes(r));
     for (const r of fresh) preparedRepos.delete(r); // neu (oder neu angelegt): Labels und Board erneut sicherstellen
-    discovered = { at: Date.now(), repos };
+    discovered = { at: Date.now(), repos, ok: true };
     if (fresh.length) log("org:repos", { org: cfg.org.name, new: fresh, total: repos.length });
   } catch (e) {
     log("org:error", { org: cfg.org.name, error: String(e) });
+    discovered.ok = false;
   }
   return discovered.repos;
 }
@@ -747,6 +748,35 @@ async function writeCaddy(cfg: Config, previews: Preview[]) {
 }
 
 const previewDir = (cfg: Config, name: string) => join(cfg.dataDir, "previews", name);
+
+/** Repos, deren Vorschau weg kann: gelöscht, archiviert oder ohne Topic, also nicht mehr in der Liste der Factory.
+ *  Nur mit einer frisch und erfolgreich geladenen, nicht leeren Liste, damit ein GitHub-Aussetzer nichts abräumt. */
+export function orphanRepos(previewRepos: string[], known: string[], listOk: boolean): string[] {
+  if (!listOk || !known.length) return [];
+  const set = new Set(known.map((r) => r.toLowerCase()));
+  return [...new Set(previewRepos)].filter((r) => r && !set.has(r.toLowerCase()));
+}
+
+async function cleanupOrphanPreviews(cfg: Config, known: string[]) {
+  if (!cfg.preview) return;
+  const listOk = !cfg.org || discovered.ok === true;
+  const previews = await listPreviews();
+  const gone = orphanRepos(previews.map((p) => p.repo), known, listOk);
+  if (!gone.length) return;
+  for (const p of previews.filter((x) => gone.includes(x.repo))) {
+    await stopPreview(cfg, p);
+    log("preview:stopped", { repo: p.repo, issue: p.issue, reason: "Repo nicht mehr vorhanden" });
+  }
+  // Festen main-Platz freigeben
+  const file = join(cfg.dataDir, "main-previews.json");
+  try {
+    const map = JSON.parse(readFileSync(file, "utf8")) as Record<string, number>;
+    for (const r of gone) delete map[r];
+    writeFileSync(file, JSON.stringify(map, null, 2));
+  } catch {}
+  for (const r of gone) dash.repos.delete(r);
+  caddyDirty = true;
+}
 
 // Dauerhafte Vorschau von main: fester Platz je Repo ab 101 (Port 4101 …), damit der Link gleich bleibt
 const MAIN_SLOT_BASE = 100;
@@ -1708,6 +1738,8 @@ async function tick(cfg: Config) {
     }
   }
 
+  await cleanupOrphanPreviews(cfg, allRepos).catch((e) => log("preview:error", { error: String(e) }));
+  if (caddyDirty) { caddyDirty = false; await writeCaddy(cfg, await listPreviews()).catch((e) => log("preview:error", { error: String(e) })); }
   await refreshDashboard(cfg, allRepos).catch((e) => log("dashboard:error", { error: String(e) }));
 
   await maybeImprove(cfg, slots.free).catch((e) => log("improve:error", { error: String(e) }));
