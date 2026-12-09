@@ -667,3 +667,14 @@ test("Vorschauen von gelöschten Repos werden erkannt", async () => {
   assert.deepEqual(orphanRepos(["o/weg"], ["o/a"], false), [], "Liste nicht geladen: nichts abräumen");
   assert.deepEqual(orphanRepos(["o/weg"], [], true), [], "leere Liste: nichts abräumen");
 });
+
+test("Dashboard live: Signatur ignoriert die Uhrzeit, Seite hört auf /events", async () => {
+  const { dashSignature } = await import("./main.ts");
+  const { renderDashboard } = await import("./dashboard.ts");
+  const d = { updatedAt: "1", token: "A", previews: [], repos: [] };
+  assert.equal(dashSignature(d), dashSignature({ ...d, updatedAt: "2", token: "B" }));
+  assert.notEqual(dashSignature(d), dashSignature({ ...d, message: "neu" }));
+  const html = renderDashboard(d);
+  assert.ok(html.includes('new EventSource("/events")'));
+  assert.ok(!html.includes('http-equiv="refresh"'), "kein starres Neuladen mehr");
+});

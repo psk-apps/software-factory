@@ -83,10 +83,12 @@ export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): 
 
   return `<!DOCTYPE html>
 <html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="30"><title>Software Factory</title>
+<title>Software Factory</title>
 <style>
   :root { color-scheme: light dark; --bg: #f6f7f9; --card: #fff; --fg: #1d2330; --muted: #6b7280; --line: #e5e7eb; --accent: #5b3fd6; }
   @media (prefers-color-scheme: dark) { :root { --bg: #0f1115; --card: #171a21; --fg: #e6e8ee; --muted: #9aa3b2; --line: #2a2f3a; --accent: #9d8bff; } }
+  .live::before { content: ""; display: inline-block; width: .55em; height: .55em; border-radius: 50%; background: var(--muted); margin-right: .35em; vertical-align: .05em; }
+  .live.on::before { background: #22c55e; }
   body { margin: 0; font: 15px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--fg); }
   main { max-width: 1100px; margin: 0 auto; padding: 16px; }
   h1 { font-size: 20px; margin: 4px 0 2px; } h2 { font-size: 16px; margin: 24px 0 8px; } h3 { margin: 0 0 6px; font-size: 16px; } h4 { margin: 12px 0 4px; font-size: 13px; color: var(--muted); }
@@ -105,12 +107,41 @@ export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): 
 </style></head>
 <body><main>
   <h1>Software Factory</h1>
-  <p class="muted">Stand ${esc(d.updatedAt)} · aktualisiert sich alle 30 Sekunden${d.board ? ` · ${a(d.board, "Board")}` : ""}</p>
+  <p class="muted">Stand ${esc(d.updatedAt)} · <span id="live" class="live">verbinde …</span>${d.board ? ` · ${a(d.board, "Board")}` : ""}</p>
   ${d.message ? `<p class="msg">${d.message}</p>` : ""}
   <h2>Laufende Vorschauen</h2>
   ${previews}
   <h2>Repos</h2>
   ${d.loading ? `<p class="muted">Repos werden geladen …</p>` : ""}
   <div class="grid">${hub}${repos}</div>
-</main></body></html>`;
+</main>
+<script>
+// Live: Der Server meldet Änderungen (Webhook, Vorschau gestartet/fertig) per Server-Sent Events,
+// dann wird nur der Inhalt neu geholt. Ohne Verbindung lädt die Seite alle 2 Minuten neu.
+(() => {
+  const set = (t, ok) => { const el = document.getElementById("live"); if (el) { el.textContent = t; el.className = ok ? "live on" : "live"; } };
+  let busy = false, again = false;
+  async function update() {
+    if (busy) { again = true; return; }
+    busy = true;
+    try {
+      const html = await (await fetch(location.pathname, { cache: "no-store", credentials: "same-origin" })).text();
+      const main = new DOMParser().parseFromString(html, "text/html").querySelector("main");
+      if (main) document.querySelector("main").innerHTML = main.innerHTML;
+      set("live", true);
+    } catch { /* nächster Versuch beim nächsten Ereignis */ }
+    busy = false;
+    if (again) { again = false; update(); }
+  }
+  let lastOk = Date.now();
+  if (!window.EventSource) { setInterval(() => location.reload(), 120000); return; }
+  const es = new EventSource("/events");
+  es.onopen = () => { lastOk = Date.now(); set("live", true); };
+  es.onmessage = () => { lastOk = Date.now(); update(); };
+  es.addEventListener("ping", () => { lastOk = Date.now(); });
+  es.onerror = () => set("getrennt, verbinde neu …", false);
+  setInterval(() => { if (Date.now() - lastOk > 120000) location.reload(); }, 30000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) update(); });
+})();
+</script></body></html>`;
 }
