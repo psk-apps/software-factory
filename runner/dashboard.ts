@@ -67,80 +67,193 @@ const form = (action: string, token: string, fields: Record<string, string>, lab
   `<input type="hidden" name="token" value="${esc(token)}">` +
   Object.entries(fields).map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join("") +
   `<button class="${cls}">${esc(label)}</button></form>`;
+const short = (repo: string) => repo.split("/")[1] ?? repo;
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/** Issues, bei denen du dran bist: Rückfrage beantworten, Review freigeben, Fehler ansehen. */
+const NEEDS_YOU = new Set(["question", "review", "failed"]);
+const BUSY = new Set(["checking", "working", "accepting", "approved"]);
 
 function itemList(items: DashItem[], empty: string): string {
-  if (!items.length) return `<p class="muted">${esc(empty)}</p>`;
-  return `<ul>${items.map((i) => `<li>${a(i.url, `#${i.number}`)} ${esc(i.title)} ${stage(i.stage)}</li>`).join("")}</ul>`;
+  if (!items.length) return `<p class="muted empty">${esc(empty)}</p>`;
+  return `<ul class="items">${items.map((i) => `<li><span class="num">${a(i.url, `#${i.number}`)}</span><span class="title">${esc(i.title)}</span>${stage(i.stage)}</li>`).join("")}</ul>`;
 }
 
 const pageHead = (title: string) => `<!DOCTYPE html>
-<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#f5f6f8" media="(prefers-color-scheme: light)">
 <title>${esc(title)}</title>
 <style>
-  :root { color-scheme: light dark; --bg: #f6f7f9; --card: #fff; --fg: #1d2330; --muted: #6b7280; --line: #e5e7eb; --accent: #5b3fd6; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #0f1115; --card: #171a21; --fg: #e6e8ee; --muted: #9aa3b2; --line: #2a2f3a; --accent: #9d8bff; } }
-  .live::before { content: ""; display: inline-block; width: .55em; height: .55em; border-radius: 50%; background: var(--muted); margin-right: .35em; vertical-align: .05em; }
-  .live.on::before { background: #22c55e; }
-  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--fg); }
-  main { max-width: 1100px; margin: 0 auto; padding: 16px; }
-  h1 { font-size: 20px; margin: 4px 0 2px; } h2 { font-size: 16px; margin: 24px 0 8px; } h3 { margin: 0 0 6px; font-size: 16px; } h4 { margin: 12px 0 4px; font-size: 13px; color: var(--muted); }
-  a { color: var(--accent); } .muted { color: var(--muted); } code { font-size: 13px; }
-  table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 10px; overflow: hidden; }
-  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; } th { font-size: 12px; color: var(--muted); }
-  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
-  ul { margin: 0; padding-left: 18px; } li { margin: 2px 0; }
-  button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 8px 12px; font: inherit; cursor: pointer; min-height: 40px; }
-  button.secondary { background: transparent; color: var(--accent); border: 1px solid var(--accent); min-height: 32px; padding: 4px 10px; }
-  form { margin: 6px 0; } .msg { background: var(--card); border-left: 4px solid var(--accent); padding: 8px 12px; border-radius: 6px; }
-  .tag { font-size: 11px; padding: 1px 6px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
-  .t-question, .t-review { border-color: #d4a017; color: #d4a017; } .t-failed, .t-rejected { border-color: #d93f0b; color: #d93f0b; } .t-working, .t-accepting, .t-checking { border-color: var(--accent); color: var(--accent); }
-  label { display: block; margin: 12px 0 4px; font-weight: 600; } input[type=text], input[type=password] { width: 100%; box-sizing: border-box; padding: 8px; font: inherit; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }
-  .hint { font-size: 13px; color: var(--muted); margin: 2px 0; } .warn { color: #d4a017; }
-  @media (max-width: 640px) { th:nth-child(4), td:nth-child(4) { display: none; } }
+  :root { color-scheme: light dark;
+    --bg: #f5f6f8; --card: #ffffff; --raised: #f0f1f4; --fg: #1b2030; --muted: #687083; --line: #e3e6eb;
+    --accent: #5b3fd6; --accent-soft: #ece8fd; --ok: #1a9a55; --ok-soft: #e3f6ec; --warn: #b7791f; --warn-soft: #fdf3e1; --bad: #cf3d1a; --bad-soft: #fde8e3;
+    --radius: 14px; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08); }
+  @media (prefers-color-scheme: dark) { :root {
+    --bg: #0f1115; --card: #171a21; --raised: #1e222b; --fg: #e8eaf0; --muted: #98a1b3; --line: #262b36;
+    --accent: #a594ff; --accent-soft: #2a2545; --ok: #3ccf7f; --ok-soft: #173326; --warn: #f0b44c; --warn-soft: #3a2e17; --bad: #ff7a59; --bad-soft: #3d211a;
+    --shadow: none; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); -webkit-tap-highlight-color: transparent; }
+  main { max-width: 1120px; margin: 0 auto; padding: 0 16px calc(32px + env(safe-area-inset-bottom)); }
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+  code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
+  .muted { color: var(--muted); } .empty { margin: 4px 0; font-size: 14px; }
+
+  .top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px; padding: 14px 16px 12px; margin: 0 -16px 8px;
+    background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+  .top h1 { font-size: 18px; margin: 0; letter-spacing: -.01em; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .top .meta { font-size: 12px; color: var(--muted); text-align: right; line-height: 1.3; }
+  .live::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 5px; vertical-align: 1px; }
+  .live.on::before { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+  .pill { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--card); color: var(--fg); font-size: 14px; font-weight: 500; }
+
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 26px 2px 10px; font-weight: 600; display: flex; gap: 8px; align-items: center; }
+  h2 .tag { text-transform: none; letter-spacing: 0; }
+  h2 .n { background: var(--raised); color: var(--fg); border-radius: 999px; padding: 0 8px; font-size: 12px; letter-spacing: 0; }
+  h3 { margin: 0; font-size: 16px; letter-spacing: -.01em; }
+
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; box-shadow: var(--shadow); }
+  .stat b { display: block; font-size: 22px; line-height: 1.2; } .stat span { font-size: 12px; color: var(--muted); }
+  .stat.hot { border-color: var(--warn); background: var(--warn-soft); } .stat.hot b { color: var(--warn); }
+  @media (max-width: 520px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+
+  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+  @media (max-width: 520px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; box-shadow: var(--shadow); min-width: 0; }
+  .card-head { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+  .sub { font-size: 13px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+  .row form { margin: 0; }
+
+  .todo { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+  .todo li { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 12px 14px; border-top: 1px solid var(--line); }
+  .todo li:first-child { border-top: 0; }
+  .todo .what { font-weight: 500; overflow-wrap: anywhere; } .todo .where { font-size: 13px; color: var(--muted); grid-column: 1; }
+  .todo .tag { grid-row: 1 / span 2; grid-column: 2; align-self: center; }
+
+  .items { list-style: none; margin: 0; padding: 0; }
+  .items li { display: flex; gap: 8px; align-items: baseline; padding: 7px 0; border-top: 1px solid var(--line); }
+  .items li:first-child { border-top: 0; }
+  .items .num { flex: none; font-variant-numeric: tabular-nums; } .items .title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+  details { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+  summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; min-height: 32px; }
+  summary::-webkit-details-marker { display: none; }
+  summary::before { content: "›"; display: inline-block; width: 12px; color: var(--muted); transition: transform .15s; font-size: 18px; line-height: 1; }
+  details[open] > summary::before { transform: rotate(90deg); }
+  summary .n { margin-left: auto; color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
+
+  .btn, button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; padding: 8px 14px; border-radius: 10px;
+    border: 1px solid transparent; font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; text-decoration: none; background: var(--accent); color: #fff; }
+  @media (prefers-color-scheme: dark) { .btn, button { color: #15121f; } }
+  .btn:hover, button:hover { text-decoration: none; filter: brightness(1.05); }
+  button.secondary, .btn.secondary { background: transparent; color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+  button.danger { background: transparent; color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+  .btn.wide { flex: 1; }
+  .waiting { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; min-height: 40px; }
+  .spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+
+  .tag { flex: none; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--raised); color: var(--muted); white-space: nowrap; }
+  .t-question, .t-review { background: var(--warn-soft); color: var(--warn); }
+  .t-failed, .t-rejected { background: var(--bad-soft); color: var(--bad); }
+  .t-working, .t-accepting, .t-checking, .t-approved { background: var(--accent-soft); color: var(--accent); }
+  .t-done, .t-ok { background: var(--ok-soft); color: var(--ok); }
+  .t-kind { background: var(--raised); color: var(--fg); }
+  .env { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; padding: 4px 10px; border-radius: 999px; background: var(--raised); color: var(--fg); }
+  .env.missing { background: var(--warn-soft); color: var(--warn); }
+
+  .msg { background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); padding: 10px 14px; border-radius: var(--radius); margin: 12px 0 0; }
+  .msg a { font-weight: 600; }
+  .loading { display: flex; align-items: center; gap: 10px; color: var(--muted); padding: 12px 2px; }
+
+  label { display: block; margin: 0 0 6px; font-weight: 600; } label.inline { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; margin: 8px 0 0; font-size: 14px; color: var(--muted); }
+  input[type=text], input[type=password] { width: 100%; padding: 10px 12px; font: inherit; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--fg); }
+  input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .hint { font-size: 13px; color: var(--muted); margin: 0 0 8px; } .warn { color: var(--warn); }
+  .stack > * + * { margin-top: 10px; }
+  .actions { padding: 16px 0 calc(8px + env(safe-area-inset-bottom)); }
+  .actions button { width: 100%; min-height: 48px; font-size: 16px; }
 </style></head>`;
 
 export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): string {
   android = !!opts.android;
+  const allIssues = d.repos.flatMap((r) => r.issues.map((i) => ({ ...i, repo: r.repo })));
+  const needsYou = allIssues.filter((i) => NEEDS_YOU.has(i.stage ?? ""));
+  const busy = allIssues.filter((i) => BUSY.has(i.stage ?? "")).length;
+  const openPrs = d.repos.reduce((n, r) => n + r.prs.length, 0);
+
+  const stats = `<div class="stats">
+    <div class="stat${needsYou.length ? " hot" : ""}"><b>${needsYou.length}</b><span>Warten auf dich</span></div>
+    <div class="stat"><b>${busy}</b><span>In Arbeit</span></div>
+    <div class="stat"><b>${openPrs}</b><span>Offene PRs</span></div>
+    <div class="stat"><b>${d.previews.length}</b><span>Vorschauen</span></div>
+  </div>`;
+
+  const todo = needsYou.length ? `<h2>Warten auf dich <span class="n">${needsYou.length}</span></h2>
+    <ul class="todo">${needsYou.map((i) => `<li>
+      <span class="what">${a(i.url, `#${i.number}`)} ${esc(i.title)}</span>
+      <span class="where">${esc(short(i.repo))}</span>${stage(i.stage)}
+    </li>`).join("")}</ul>` : "";
+
   const previews = d.previews.length
-    ? `<table><thead><tr><th>Repo</th><th>Was</th><th>Vorschau</th><th>Stand</th><th></th></tr></thead><tbody>${d.previews.map((p) => `
-      <tr>
-        <td>${esc(p.repo.split("/")[1] ?? p.repo)}</td>
-        <td>${p.kind === "main" ? "main" : `PR ${p.prUrl ? a(p.prUrl, "öffnen") : ""}`}${p.title ? `<div class="muted">${esc(p.title)}</div>` : ""}${p.issueUrl ? `<div>${a(p.issueUrl, "Issue")}</div>` : ""}</td>
-        <td>${p.ready ? a(p.link + "/", p.link.replace(/^https?:\/\//, "")) : `<span class="muted">startet …</span>`}</td>
-        <td><code>${esc(p.sha.slice(0, 7))}</code></td>
-        <td>${p.stoppable && p.issueUrl ? form("/preview/stop", d.token, { repo: p.repo, issue: String(p.issue) }, "Stoppen", "secondary") : ""}</td>
-      </tr>`).join("")}</tbody></table>`
-    : `<p class="muted">Keine Vorschau läuft.</p>`;
+    ? `<div class="grid">${d.previews.map((p) => `
+      <section class="card">
+        <div class="card-head"><h3>${esc(short(p.repo))}</h3><span class="tag t-kind">${p.kind === "main" ? "main" : `PR · #${p.issue}`}</span></div>
+        ${p.title ? `<div class="sub">${esc(p.title)}</div>` : ""}
+        <div class="row">
+          ${p.ready
+            ? `<a href="${esc(p.link + "/")}" target="_blank" rel="noopener" class="btn wide">Öffnen ↗</a>`
+            : `<span class="waiting"><span class="spin"></span>startet …</span>`}
+          ${p.stoppable && p.issueUrl ? form("/preview/stop", d.token, { repo: p.repo, issue: String(p.issue) }, "Stoppen", "danger") : ""}
+        </div>
+        <div class="row sub">
+          <code>${esc(p.link.replace(/^https?:\/\//, ""))}</code> · <code>${esc(p.sha.slice(0, 7))}</code>
+          ${p.prUrl ? ` · ${a(p.prUrl, "PR")}` : ""}${p.issueUrl ? ` · ${a(p.issueUrl, "Issue")}` : ""}
+        </div>
+      </section>`).join("")}</div>`
+    : `<p class="muted empty">Keine Vorschau läuft. Vorschauen starten automatisch für Pull Requests der Factory${d.repos.some((r) => r.mainMode === "on-demand") ? " oder per Knopf beim Repo" : ""}.</p>`;
 
   const repos = d.repos.map((r) => {
     let main = "";
-    if (r.mainLink) main = `<p>main: ${a(r.mainLink + "/", "Vorschau öffnen")}${r.previewIssue ? ` · ${a(r.previewIssue.url, `Issue #${r.previewIssue.number}`)}` : ""}</p>`;
-    else if (r.previewIssue) main = `<p>main: <span class="muted">Vorschau startet …</span> · ${a(r.previewIssue.url, `Issue #${r.previewIssue.number}`)}</p>`;
-    else if (r.mainMode === "on-demand") main = form("/preview/start", d.token, { repo: r.repo }, "Vorschau von main starten");
-    else if (r.mainMode === "off") main = `<p class="muted">Vorschau von main ist ausgeschaltet.</p>`;
+    if (r.mainLink) main = `<a href="${esc(r.mainLink + "/")}" target="_blank" rel="noopener" class="btn secondary">main öffnen ↗</a>`;
+    else if (r.previewIssue) main = `<span class="waiting"><span class="spin"></span>main startet …</span>`;
+    else if (r.mainMode === "on-demand") main = form("/preview/start", d.token, { repo: r.repo }, "Vorschau von main starten", "secondary");
+    const envHref = `/env?repo=${encodeURIComponent(r.repo)}`;
+    const env = r.env
+      ? `<a class="env${r.env.missing.length ? " missing" : ""}" href="${envHref}" title="${esc(r.env.missing.join(", "))}">⚙ Umgebung ${r.env.set}/${r.env.total} gesetzt</a>`
+      : `<a class="env" href="${envHref}">⚙ Umgebung</a>`;
+    const attention = r.issues.filter((i) => NEEDS_YOU.has(i.stage ?? "")).length;
     return `<section class="card">
-      <h3>${a(r.url, r.repo.split("/")[1] ?? r.repo)}</h3>
-      ${main}
-      ${r.env ? `<p>Umgebung: ${r.env.missing.length ? `<span class="warn">${r.env.set}/${r.env.total} gesetzt</span>` : `${r.env.set}/${r.env.total} gesetzt`} · <a href="/env?repo=${encodeURIComponent(r.repo)}">bearbeiten</a></p>` : `<p><a href="/env?repo=${encodeURIComponent(r.repo)}">Umgebung für Vorschauen</a></p>`}
-      <h4>Offene Pull Requests (${r.prs.length})</h4>${itemList(r.prs, "Keine")}
-      <h4>Offene Issues (${r.issues.length})</h4>${itemList(r.issues, "Keine")}
+      <div class="card-head"><h3>${a(r.url, short(r.repo))}</h3>${attention ? `<span class="tag t-question">${count(attention, "wartet", "warten")} auf dich</span>` : ""}</div>
+      <div class="row">${main}${env}</div>
+      <details${r.prs.length && r.prs.length <= 3 ? " open" : ""}><summary>Pull Requests<span class="n">${r.prs.length}</span></summary>${itemList(r.prs, "Keine offenen Pull Requests")}</details>
+      <details${r.issues.length && r.issues.length <= 5 ? " open" : ""}><summary>Issues<span class="n">${r.issues.length}</span></summary>${itemList(r.issues, "Keine offenen Issues")}</details>
     </section>`;
   }).join("");
 
-  const hub = d.hub ? `<section class="card"><h3>${a(d.hub.url, "Neue Apps (" + (d.hub.repo.split("/")[1] ?? d.hub.repo) + ")")}</h3>
-    ${itemList(d.hub.issues, "Keine offenen Aufträge")}
-    <p>${a(d.hub.url + "/issues/new?labels=new-app&title=" + encodeURIComponent("Neue App: "), "Neue App anlegen")}</p></section>` : "";
+  const hub = d.hub ? `<section class="card">
+    <div class="card-head"><h3>${a(d.hub.url, "Neue App")}</h3><span class="sub">${esc(short(d.hub.repo))}</span></div>
+    ${d.hub.issues.length ? `<div style="margin-top:8px">${itemList(d.hub.issues, "")}</div>` : `<div class="sub">Keine offenen Aufträge</div>`}
+    <div class="row"><a href="${esc(d.hub.url + "/issues/new?labels=new-app&title=" + encodeURIComponent("Neue App: "))}" class="btn secondary">+ Neue App anlegen</a></div>
+  </section>` : "";
 
   return `${pageHead("Software Factory")}
 <body><main>
-  <h1>Software Factory</h1>
-  <p class="muted">Stand ${esc(d.updatedAt)} · <span id="live" class="live">verbinde …</span>${d.board ? ` · ${a(d.board, "Board")}` : ""}</p>
+  <header class="top">
+    <h1>Software Factory</h1>
+    <div class="meta"><span id="live" class="live">verbinde …</span><br>${esc(d.updatedAt)}</div>
+    ${d.board ? `<a class="pill" href="${esc(d.board)}">Board</a>` : ""}
+  </header>
   ${d.message ? `<p class="msg">${d.message}</p>` : ""}
-  <h2>Laufende Vorschauen</h2>
+  ${stats}
+  ${todo}
+  <h2>Vorschauen <span class="n">${d.previews.length}</span></h2>
   ${previews}
-  <h2>Repos</h2>
-  ${d.loading ? `<p class="muted">Repos werden geladen …</p>` : ""}
+  <h2>Repos <span class="n">${d.repos.length}</span></h2>
+  ${d.loading ? `<p class="loading"><span class="spin"></span>Repos werden geladen …</p>` : ""}
   <div class="grid">${hub}${repos}</div>
 </main>
 <script>
@@ -167,7 +280,7 @@ export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): 
   es.onopen = () => { lastOk = Date.now(); set("live", true); };
   es.onmessage = () => { lastOk = Date.now(); update(); };
   es.addEventListener("ping", () => { lastOk = Date.now(); });
-  es.onerror = () => set("getrennt, verbinde neu …", false);
+  es.onerror = () => set("offline", false);
   setInterval(() => { if (Date.now() - lastOk > 120000) location.reload(); }, 30000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) update(); });
 })();
@@ -186,31 +299,37 @@ export function renderEnvPage(d: EnvPageData): string {
   const field = (v: EnvVar) => {
     const has = v.name in d.values;
     const value = has && !v.secret ? d.values[v.name] : "";
-    return `<div class="card" style="margin:8px 0">
-      <label for="v-${esc(v.name)}"><code>${esc(v.name)}</code> ${has ? `<span class="tag">gesetzt</span>` : d.fromConfig.includes(v.name) ? `<span class="tag">aus config.json</span>` : `<span class="tag t-question">fehlt</span>`}</label>
-      ${v.description ? `<p class="hint">${esc(v.description)}</p>` : ""}
-      <input type="${v.secret ? "password" : "text"}" id="v-${esc(v.name)}" name="v:${esc(v.name)}" value="${esc(value)}" autocomplete="off"
-        placeholder="${esc(has && v.secret ? "gesetzt (leer lassen = unverändert)" : v.example ? `z. B. ${v.example}` : "")}">
-      ${has ? `<p class="hint"><label style="display:inline;font-weight:400"><input type="checkbox" name="del:${esc(v.name)}"> entfernen</label></p>` : ""}
-    </div>`;
+    const status = has ? `<span class="tag t-ok">gesetzt</span>` : d.fromConfig.includes(v.name) ? `<span class="tag">aus config.json</span>` : `<span class="tag t-question">fehlt</span>`;
+    return `<section class="card">
+      <div class="card-head"><label for="v-${esc(v.name)}" style="margin:0"><code style="color:var(--fg);font-size:14px">${esc(v.name)}</code></label>${status}</div>
+      ${v.description ? `<p class="hint" style="margin-top:4px">${esc(v.description)}</p>` : `<div style="height:8px"></div>`}
+      <input type="${v.secret ? "password" : "text"}" id="v-${esc(v.name)}" name="v:${esc(v.name)}" value="${esc(value)}" autocomplete="off" autocapitalize="off" spellcheck="false"
+        placeholder="${esc(has && v.secret ? "•••••• gesetzt (leer lassen = unverändert)" : v.example ? `z. B. ${v.example}` : "")}">
+      ${has ? `<label class="inline"><input type="checkbox" name="del:${esc(v.name)}"> entfernen</label>` : ""}
+    </section>`;
   };
-  return `${pageHead(`Umgebung · ${d.repo}`)}
+  const all = [...d.vars, ...extra];
+  const missing = all.filter((v) => !(v.name in d.values) && !d.fromConfig.includes(v.name)).length;
+  return `${pageHead(`Umgebung · ${short(d.repo)}`)}
 <body><main>
-  <p><a href="/">← Dashboard</a></p>
-  <h1>Umgebung für Vorschauen: ${esc(d.repo)}</h1>
-  <p class="muted">Die Werte liegen nur auf der Factory-VM und gelten nur für Vorschauen (PR und main), nicht fürs Deployment. Speichern startet laufende Vorschauen neu.</p>
+  <header class="top">
+    <a class="pill" href="/">← Zurück</a>
+    <h1>Umgebung · ${esc(short(d.repo))}</h1>
+  </header>
+  <p class="muted" style="margin:8px 2px 0;font-size:14px">Gilt nur für Vorschauen (PR und main), nicht fürs Deployment. Die Werte liegen nur auf der Factory-VM; Passwörter werden nie wieder angezeigt. Speichern startet laufende Vorschauen neu.</p>
   ${d.message ? `<p class="msg">${d.message}</p>` : ""}
-  ${d.exampleFound ? "" : `<p class="msg">Das Repo hat keine <code>.env.example</code>. Die Factory legt sie an, sobald die App Umgebungsvariablen braucht. Bis dahin kannst du Variablen unten frei hinzufügen.</p>`}
+  ${d.exampleFound ? "" : `<p class="msg">Das Repo hat noch keine <code>.env.example</code>. Die Factory legt sie an, sobald die App Umgebungsvariablen braucht. Bis dahin kannst du unten frei Variablen hinzufügen.</p>`}
   <form method="post" action="/env">
     <input type="hidden" name="token" value="${esc(d.token)}">
     <input type="hidden" name="repo" value="${esc(d.repo)}">
-    ${[...d.vars, ...extra].map(field).join("")}
-    <div class="card" style="margin:8px 0">
-      <label for="new-name">Weitere Variable</label>
-      <input type="text" id="new-name" name="new:name" placeholder="NAME" autocomplete="off" style="margin-bottom:6px">
+    ${all.length ? `<h2>Variablen <span class="n">${all.length}</span>${missing ? `<span class="tag t-question">${missing} fehlen</span>` : ""}</h2>` : ""}
+    <div class="stack">${all.map(field).join("")}</div>
+    <h2>Weitere Variable</h2>
+    <section class="card stack">
+      <input type="text" id="new-name" name="new:name" placeholder="NAME" autocomplete="off" autocapitalize="characters" spellcheck="false">
       <input type="password" name="new:value" placeholder="Wert" autocomplete="off">
-    </div>
-    <button>Speichern</button>
+    </section>
+    <div class="actions"><button>Speichern</button></div>
   </form>
 </main></body></html>`;
 }
