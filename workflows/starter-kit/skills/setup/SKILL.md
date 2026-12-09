@@ -15,21 +15,12 @@ Das Repo liegt unter `/work/repo` auf `main`. Darin: `docs/`, `features/`, `.fac
 2. Lies Titel, Text und alle Kommentare des Issues in deinem Auftrag. Antworten des Menschen auf frühere Rückfragen gelten verbindlich.
 3. Ist `docs/PRD.md` schon ausgefüllt (kein Template-Platzhalter mehr) und liegt ein Grundgerüst auf `main`? Dann war ein früherer Lauf fast fertig: Nur prüfen, Lücken schließen, weiter bei Schritt 4.
 
-## 2. Entscheiden oder fragen
-Stack und Deployment klärst du immer mit dem Menschen (siehe unten). Alles andere entscheidest du selbst mit sinnvollen Standards und schreibst es als Annahme auf.
+## 2. Entscheidungen übernehmen
+Name, Stack, Umfang und Deployment wurden **vorher im Issue mit dem Menschen geklärt** (Phase Planung, Meldung „✅ Alles geklärt“). Halte dich genau daran.
 
-- **Stack wird immer im Issue geklärt**, außer der Auftrag oder eine Antwort legt ihn vollständig fest. Frage nach Frontend, Backend (oder keins), Datenhaltung und Login, und schlag einen konkreten Stack vor:
-  - Web-App mit Konten oder geteilten Daten → Next.js + TypeScript + Tailwind, Supabase (Datenbank + Login), Vitest + Playwright. Stack-Packs `nextjs`, `supabase`.
-  - Web-App ohne Konten, Daten nur im Browser → Next.js + TypeScript + Tailwind, localStorage, Vitest + Playwright. Stack-Pack `nextjs`.
-  - API oder Datenverarbeitung ohne Oberfläche → Python mit `uv`, FastAPI falls HTTP, pytest.
-  - Vorgaben des Menschen gelten immer, z. B. „Angular und Flask“, auch ohne Stack-Pack. Dann die Konventionen des Frameworks in `docs/stack.md` selbst festhalten.
-  - Nennt der Mensch nur einen Teil (z. B. „Angular“), frag nach dem Rest (Backend nötig? welches? Datenbank?).
-- **Design:** Ohne Vorgabe ein schlichtes, gut lesbares System vorschlagen (eine Akzentfarbe, Systemschrift, mobil zuerst).
-- **Deployment wird immer im Issue geklärt**, außer der Auftrag oder eine Antwort legt es schon fest: Wo soll die App später laufen? Optionen z. B. „noch offen (nur Image bauen)“, „VPS mit Docker und Watchtower“, „NAS/Homelab“, „Vercel o. ä.“ (passend zum Stack), mit deiner Empfehlung. Das Image baut die CI ohnehin (`.github/workflows/ci.yml` aus dem Template).
-- **Weitere Rückfrage nötig**, wenn z. B. unklar ist, ob Nutzer-Konten gebraucht werden, ob Daten geteilt werden, oder wenn der Auftrag nur aus einem Wort besteht.
-- Fragen stellst du in **einer** Runde (höchstens 3, jede mit Vorschlag, Format wie im Skill `spec-interview`):
-  `factory-report question "<was du verstanden hast, 2–3 Sätze>" --question "<Fragen>"` und beenden.
-  Erst fragen, dann bauen: kein halbes Grundgerüst pushen. Bei „Alle Vorschläge übernehmen“ gelten deine Empfehlungen.
+- Stack-Hinweise: Next.js-Projekte mit den Stack-Packs `nextjs` (und `supabase`, falls Supabase); Python mit `uv`; andere Vorgaben (z. B. Angular + Flask) ohne Stack-Pack, Konventionen dann in `docs/stack.md` selbst festhalten.
+- **Design** und andere Kleinigkeiten entscheidest du selbst und schreibst sie als Annahme auf.
+- Fehlt trotzdem eine wesentliche Entscheidung oder widerspricht sich etwas: `factory-report question "..." --question "<offene Punkte mit Vorschlag>"` und beenden. **Nie** eine offene Grundentscheidung stillschweigend annehmen; als beantwortet gilt nur eine ausdrückliche Antwort oder „Alle Vorschläge übernehmen“. Erst fragen, dann bauen: kein halbes Grundgerüst pushen.
 
 ## 3. Dokumente schreiben
 Sprache: wie der Auftrag (Standard Deutsch). Halte dich an die Vorlagen im Repo.

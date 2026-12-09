@@ -7,12 +7,12 @@ Mit diesem Modus brauchst du für eine neue App **keine Einrichtung mehr von Han
 1. Im Steuer-Repo (z. B. `psk-apps/factory-hub`) ein Issue anlegen, Label **`new-app`**:
    - Titel: `Neue App: Einkaufsliste`
    - Text: ein paar Sätze, was die App können soll und für wen. Optional: gewünschter Stack, `Repo: anderer-name`.
-2. Die Factory (innerhalb von `pollSeconds`):
-   - legt `psk-apps/einkaufsliste` aus dem Template an (privat), setzt das Topic `factory-app`, legt die Labels an und verknüpft das Board,
-   - startet einen Agenten (Phase **Einrichtung**, Skill `setup`): PRD, Stack, Design-System, Feature-Karte, Grundgerüst, `.factory/setup.json`, Checks, Push auf `main`,
-   - fragt im Issue nach, wenn etwas grundlegend unklar ist, und macht nach deiner Antwort weiter,
-   - meldet „Projekt steht" mit Link und schließt das Issue.
-3. Ab jetzt ist das neue Repo ganz normal an die Factory angebunden: `/write-spec` und `/to-factory` direkt im neuen Repo, z. B. in Claude Code auf dem Handy. Die beiden Skills liegen im Template unter `.claude/skills/`.
+2. Die Factory **klärt zuerst im Issue** (Phase Planung, noch ohne Repo): Repo-Name, Stack (Frontend, Backend, Datenhaltung, Login), Umfang der ersten Version und Deployment. Offene Punkte fragt sie mit Vorschlag nach, bis alles ausdrücklich beantwortet ist („Alle Vorschläge übernehmen“ geht auch). Eine Antwort auf eine Frage gilt nicht als Zustimmung zu den anderen.
+3. Dann meldet sie „✅ Alles geklärt“ und
+   - legt das Repo mit dem vereinbarten Namen aus dem Template an (privat, Topic `factory-app`, Labels, Board),
+   - richtet es nach den Entscheidungen ein (Skill `setup`): PRD, Stack, Design-System, Feature-Karte, Grundgerüst, `.factory/setup.json`, Dockerfile(s), Checks, Push auf `main`,
+   - meldet „Projekt steht“ mit Link und schließt das Issue.
+4. Ab jetzt ist das neue Repo ganz normal an die Factory angebunden: `/write-spec` und `/to-factory` direkt im neuen Repo, z. B. in Claude Code auf dem Handy. Die beiden Skills liegen im Template unter `.claude/skills/`.
 
 Nur Personen aus `allowedUsers` (und der Factory-Account selbst) dürfen neue Apps in Auftrag geben. Bestehende Repos werden nie überschrieben: Gibt es den Namen schon, fragt die Factory nach einem anderen.
 

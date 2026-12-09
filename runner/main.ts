@@ -51,7 +51,7 @@ type Issue = { number: number; title: string; body: string; url: string; labels:
 /** repo = Repo des Issues; target = Repo, in dem gearbeitet wird, falls abweichend (Einrichtung einer neuen App) */
 type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number; target?: string };
 /** init = Einrichtung einer neuen App (Issue im Steuer-Repo, Arbeit im neuen Repo) */
-type Phase = "check" | "build" | "accept" | "init" | "spec";
+type Phase = "check" | "build" | "accept" | "init" | "spec" | "plan";
 type Mode = "new" | "answer" | "change-request" | "retry" | "rework" | "unblocked" | "conflict";
 
 const CONFIG_PATH = process.env.FACTORY_CONFIG ?? "/etc/software-factory/config.json";
@@ -469,12 +469,14 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     ? `Phase **Prüfung**: Prüfe nur, entwickle nichts. Beginne mit \`factory-report checking "..."\` und ende mit approved (vorher Testszenarien nach /scenarios/scenarios.md), question, blocked oder rejected.`
     : phase === "build"
       ? `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Beginne mit \`factory-report architecture "..."\` (bei Änderungswunsch, Konflikt oder Rückgabe aus der Abnahme direkt mit implementing bzw. verifying). Ende mit built.`
+      : phase === "plan"
+        ? `Phase **Planung** (neue App): Kläre mit dem Menschen im Issue Repo-Name, Stack, Umfang und Deployment mit dem Skill \`plan-app\`. Lege nichts an. Beginne mit \`factory-report planning "..."\` und ende mit question oder planned.`
       : phase === "spec"
         ? `Phase **Spec**: Erarbeite die Spec im Issue mit dem Skill \`spec-interview\`. Beginne mit \`factory-report specifying "..."\` und ende mit question (Rückfragen), draft (Entwurf zur Freigabe), spec-ready (Spec auf main), bug (kein Feature) oder failed.`
       : phase === "init"
         ? `Phase **Einrichtung**: Richte das neue Projekt ${target ?? ""} mit dem Skill \`setup\` ein. Beginne mit \`factory-report setup "..."\` und ende mit ready, question oder failed.`
         : `Phase **Abnahme**: Du bist der unabhängige Prüfer für den PR ${prUrl ?? ""}. Ende mit accepted, rework oder (nur in der letzten Runde) unresolved.`;
-  const phaseName: Record<Phase, string> = { check: "Prüfung", build: "Bau", accept: "Abnahme", init: "Einrichtung", spec: "Spec" };
+  const phaseName: Record<Phase, string> = { check: "Prüfung", build: "Bau", accept: "Abnahme", init: "Einrichtung", spec: "Spec", plan: "Planung" };
   return [
     `# Auftrag`,
     ...(phase === "init"
@@ -522,7 +524,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     await comment(repo, issue.number, "claimed",
       `🏭 Die Factory hat das Issue übernommen und prüft es jetzt. Den Fortschritt siehst du am Status (Label bzw. Board).`);
   }
-  const status = phase === "check" || phase === "spec" ? "checking" : phase === "accept" ? "accepting" : "working";
+  const status = phase === "check" || phase === "spec" || phase === "plan" ? "checking" : phase === "accept" ? "accepting" : "working";
   // Testszenarien liegen außerhalb des Repos: Prüfung schreibt sie, Abnahme liest sie, der Bau sieht sie nie
   const scen = scenarioDir(cfg, repo, issue.number);
   mkdirSync(scen, { recursive: true });
@@ -598,7 +600,8 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     build: ["accepting", "question", "failed"],
     accept: ["review", "working", "question", "failed"], // working = Rückgabe an die Entwicklung
     init: ["done", "question", "failed"],
-    spec: ["question", "new", "failed"], // new = Spec liegt auf main (oder Fehlerbericht), weiter mit der Prüfung
+    spec: ["question", "new", "failed"],
+    plan: ["question", "approved", "failed"], // approved = alles geklärt, der Runner legt das Repo an // new = Spec liegt auf main (oder Fehlerbericht), weiter mit der Prüfung
   };
   let problem = reason ?? null;
   if (!problem && !(status.status && endStates[c.phase].includes(status.status))) problem = "Der Lauf hat kein Ergebnis gemeldet.";
@@ -1053,6 +1056,16 @@ async function lostJob(cfg: Config, repo: string, issue: Issue): Promise<boolean
 // (deterministisch, ohne Agent), ein Agent richtet es danach ein (Stack, Grundgerüst, setup.json) und pusht auf main.
 
 /** Neuester Repo-Name: aus einer `Repo:`-Zeile in Antworten berechtigter Personen, sonst aus Titel bzw. Text des Issues. */
+/** Name, den die Planung nach Rücksprache festgelegt hat (Meldung „planned“ der Factory). */
+export function plannedAppName(issue: Issue): string | null {
+  for (let i = issue.comments.length - 1; i >= 0; i--) {
+    const c = issue.comments[i];
+    const m = isFactoryComment(c) ? c.body.match(/<!-- software-factory-app: ([a-z0-9][a-z0-9._-]{1,49}) -->/) : null;
+    if (m) return m[1];
+  }
+  return null;
+}
+
 export function requestedAppName(cfg: Config, issue: Issue): string | null {
   const answers = issue.comments.filter((c) => !isFactoryComment(c) && isTrusted(cfg, loginOf(c)) && /^\s*Repo:/m.test(c.body));
   const last = answers[answers.length - 1];
@@ -1063,7 +1076,7 @@ async function askHub(cfg: Config, issue: Issue, text: string) {
   const hub = cfg.hub!.repo;
   await setStage(hub, issue, "question");
   await syncBoard(cfg, issue.url, "question");
-  await comment(hub, issue.number, "question:init", `### ❓ Rückfrage\n\n${text}\n\n_Antworte einfach hier im Issue. Die Factory macht danach automatisch weiter._`);
+  await comment(hub, issue.number, "question:plan", `### ❓ Rückfrage\n\n${text}\n\n_Antworte einfach hier im Issue. Die Factory macht danach automatisch weiter._`);
 }
 
 /** Legt das Repo für ein „Neue App"-Issue an (falls noch nicht geschehen) und gibt seinen Namen zurück. */
@@ -1073,7 +1086,7 @@ async function prepareApp(cfg: Config, issue: Issue): Promise<string | null> {
   const state = getState(cfg, hub.repo, issue.number);
   if (state.target) { await ensureRepo(cfg, state.target); return state.target; }
 
-  const name = requestedAppName(cfg, issue);
+  const name = plannedAppName(issue) ?? requestedAppName(cfg, issue);
   if (!name) {
     await askHub(cfg, issue, "Aus dem Titel lässt sich kein Repo-Name ableiten.\n\nSchreib den gewünschten Namen als eigene Zeile, z. B.:\n\n`Repo: einkaufsliste`");
     return null;
@@ -1135,15 +1148,24 @@ async function tickHub(cfg: Config, containers: Container[], slots: { free: numb
     const current = stageOf(issue)!;
     await syncBoard(cfg, issue.url, current);
 
+    // Erst klären (Phase Planung, ohne Repo), dann anlegen und einrichten (Phase Einrichtung)
     const answered = humanCommentsSinceFactory(cfg, issue).length > 0;
+    const hasRepo = !!getState(cfg, hub, issue.number).target;
+    let phase: Phase = hasRepo ? "init" : "plan";
     let mode: Mode | null = null;
     let lost = false;
     if (current === "new") mode = "new";
-    else if (current === "working") { mode = "retry"; lost = true; }                // Lauf verloren (z. B. Neustart)
+    else if (current === "checking" || current === "working") { mode = "retry"; lost = true; } // Lauf verloren (z. B. Neustart)
+    else if (current === "approved" && !hasRepo) { phase = "init"; mode = "new"; }             // geklärt: Repo anlegen
     else if (answered && current === "question") mode = "answer";
     else if (answered && current === "failed") mode = "retry";
     if (!mode || slots.free <= 0) continue;
     if (lost && !(await lostJob(cfg, hub, issue))) continue;
+    if (phase === "plan") {
+      await launch(cfg, hub, issue, "plan", mode);
+      slots.free--;
+      continue;
+    }
 
     let target: string | null = null;
     try { target = await prepareApp(cfg, issue); }
