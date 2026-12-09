@@ -256,7 +256,8 @@ export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): 
   const hub = d.hub ? `<section class="card">
     <div class="card-head"><h3>${a(d.hub.url, "Neue App")}</h3><span class="sub">${esc(short(d.hub.repo))}</span></div>
     ${d.hub.issues.length ? `<div style="margin-top:8px">${itemList(d.hub.issues, "")}</div>` : `<div class="sub">Keine offenen Aufträge</div>`}
-    <div class="row"><a href="${esc(d.hub.url + "/issues/new?labels=new-app&title=" + encodeURIComponent("Neue App: "))}" class="btn secondary">+ Neue App anlegen</a></div>
+    <div class="row"><a href="${esc(android ? githubHref(d.hub.url + "/issues", true) : d.hub.url + "/issues/new/choose")}"${android ? "" : ' target="_blank" rel="noopener"'} class="btn secondary">+ Neue App anlegen</a></div>
+    ${android ? `<p class="hint" style="margin:8px 0 0">In der App ein neues Issue anlegen und die Vorlage „Neue App“ wählen.</p>` : ""}
   </section>` : "";
 
   return `${pageHead("Software Factory")}
