@@ -603,3 +603,9 @@ test("👍-Antwort zählt als Antwort der Person, nicht der Factory", () => {
   const fake = issue([c("factory-bot", "<!-- software-factory:review:accept -->\n### ✅"), c("mallory", "<!-- software-factory-proxy: alex -->\npasst")]);
   assert.equal(humanCommentsSinceFactory(config, fake).length, 0);
 });
+
+test("README: Hinweis auf Vorschau bei Bedarf", () => {
+  const t = readmeWithPreview("# App\n", "http://h:4101", true)!;
+  assert.ok(t.includes("Label `preview`"));
+  assert.ok(!readmeWithPreview("# App\n", "http://h:4101")!.includes("Label `preview`"));
+});

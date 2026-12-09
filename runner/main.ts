@@ -32,8 +32,10 @@ export type Config = {
   /** Verbesserungs-Lauf automatisch alle X Tage (zusätzlich zu `factory-improve`). Standard: aus */
   improve?: { everyDays?: number };
   /** Vorschau pro PR mit Passwortschutz (Nutzer "factory"). Mit domain über HTTPS, sonst http://<host>:<4000+slot> */
-  /** main: dauerhafte Vorschau des Standard-Branches je Repo (Port 4101, 4102 … fest pro Repo). */
-  preview?: { host: string; domain?: string; password: string; max?: number; memory?: string; main?: boolean };
+  /** main: Vorschau des Standard-Branches je Repo (Port 4101, 4102 … fest pro Repo).
+   *  true = immer für alle Repos; "on-demand" = nur für Repos mit Topic factory-preview oder solange ein Issue mit Label
+   *  `preview` offen ist (höchstens mainHours Stunden, Standard 8). */
+  preview?: { host: string; domain?: string; password: string; max?: number; memory?: string; main?: boolean | "on-demand"; mainHours?: number };
   /** Organisations-Modus: Alle Repos der Organisation mit diesem Topic werden automatisch angebunden (Labels, Board). */
   org?: { name: string; topic?: string };
   /** Steuer-Repo für neue Apps: Issues mit Label `new-app` legen ein Repo aus dem Template an und richten es ein. */
@@ -85,6 +87,7 @@ const REPO_LABELS: [string, string, string][] = [
   ["factory:review", "E99695", "Factory: PR bereit, du bist dran"],
   ["factory:done", "0E8A16", "Factory: gemergt"],
   ["factory:failed", "D93F0B", "Factory: technisch hängen geblieben"],
+  ["preview", "0E8A16", "Factory: Vorschau von main starten, solange dieses Issue offen ist"],
 ];
 const NEW_APP_LABEL: [string, string, string] = ["new-app", "0E8A16", "Factory: neue App anlegen und einrichten"];
 const DEFAULT_TOPIC = "factory-app";
@@ -760,8 +763,9 @@ function mainSlot(cfg: Config, repo: string): number {
 const PREVIEW_START = "<!-- factory:preview:start -->";
 const PREVIEW_END = "<!-- factory:preview:end -->";
 /** Link zur main-Vorschau in der README (zwischen Markern, sonst unter der ersten Überschrift). null = keine Änderung. */
-export function readmeWithPreview(readme: string, link: string): string | null {
-  const block = `${PREVIEW_START}\n**Vorschau (main):** ${link}/ (Login \`factory\`, nur über Tailscale bzw. mit Passwort)\n${PREVIEW_END}`;
+export function readmeWithPreview(readme: string, link: string, onDemand = false): string | null {
+  const how = onDemand ? "; läuft bei Bedarf: Issue mit Label `preview` öffnen, schließen beendet sie" : "";
+  const block = `${PREVIEW_START}\n**Vorschau (main):** ${link}/ (Login \`factory\`, nur über Tailscale bzw. mit Passwort${how})\n${PREVIEW_END}`;
   let next: string;
   if (readme.includes(PREVIEW_START) && readme.includes(PREVIEW_END)) {
     next = readme.replace(new RegExp(`${PREVIEW_START}[\\s\\S]*?${PREVIEW_END}`), block);
@@ -871,6 +875,25 @@ async function startComposePreview(cfg: Config, repo: string, issueNr: number, s
   return null;
 }
 
+/** Offenes Issue mit Label preview (von einer berechtigten Person). Nach mainHours wird es mit Hinweis geschlossen. */
+async function onDemandPreviewIssue(cfg: Config, repo: string): Promise<Issue | undefined> {
+  const list = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", "preview", "--state", "open",
+    "--json", "number,title,body,url,labels,comments,author,createdAt", "--limit", "10"])) as (Issue & { createdAt: string })[];
+  const hours = cfg.preview?.mainHours ?? 8;
+  for (const issue of list.sort((a, b) => a.number - b.number)) {
+    if (!isTrusted(cfg, issue.author?.login ?? "")) continue;
+    if (Date.now() - Date.parse(issue.createdAt) > hours * 3_600_000) {
+      await comment(repo, issue.number, "preview-ended", `### ⏹️ Vorschau beendet\n\nSie lief ${hours} Stunden. Ein neues Issue mit Label \`preview\` startet sie wieder.`);
+      await gh(["issue", "close", String(issue.number), "-R", repo]).catch(() => {});
+      log("preview:main-timeout", { repo, issue: issue.number });
+      continue;
+    }
+    await acknowledge(cfg, repo, issue);
+    return issue;
+  }
+  return undefined;
+}
+
 /** Vorschau stoppen: einzelner Container oder ganzes Compose-Projekt. */
 async function stopPreview(cfg: Config, p: Preview) {
   if (p.compose) await docker(["compose", "-p", p.compose, "down", "-v", "--remove-orphans", "--rmi", "local"], undefined, 5 * 60_000).catch(() => {});
@@ -890,14 +913,25 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     if (pr) wanted.set(issue.number, { url: pr.url, number: pr.number, sha: pr.headRefOid });
   }
 
-  // Dauerhafte Vorschau von main (Eintrag 0)
+  // Vorschau von main (Eintrag 0): immer, per Topic factory-preview oder solange ein Issue mit Label preview offen ist
   let defaultBranch = "main";
+  let previewIssue: Issue | undefined;
+  let onDemand = cfg.preview.main === "on-demand";
   if (cfg.preview.main) {
     try {
-      defaultBranch = (await gh(["api", `repos/${repo}`, "--jq", ".default_branch"])).trim() || "main";
-      const sha = (await gh(["api", `repos/${repo}/commits/${defaultBranch}`, "--jq", ".sha"])).trim();
-      const hasSetup = await gh(["api", `repos/${repo}/contents/.factory/setup.json?ref=${defaultBranch}`, "--jq", ".sha"]).then(() => true).catch(() => false);
-      if (sha && hasSetup) wanted.set(0, { url: "", number: 0, sha });
+      const [branch, topics] = (await gh(["api", `repos/${repo}`, "--jq", '[.default_branch, (.topics // [] | join(","))] | @tsv'])).trim().split("\t");
+      defaultBranch = branch || "main";
+      let want = cfg.preview.main === true || (topics ?? "").split(",").includes("factory-preview");
+      if (want) onDemand = false; // läuft dauerhaft
+      if (onDemand && !want) {
+        previewIssue = await onDemandPreviewIssue(cfg, repo);
+        want = !!previewIssue;
+      }
+      if (want) {
+        const sha = (await gh(["api", `repos/${repo}/commits/${defaultBranch}`, "--jq", ".sha"])).trim();
+        const hasSetup = await gh(["api", `repos/${repo}/contents/.factory/setup.json?ref=${defaultBranch}`, "--jq", ".sha"]).then(() => true).catch(() => false);
+        if (sha && hasSetup) wanted.set(0, { url: previewIssue?.url ?? "", number: 0, sha });
+      }
     } catch (e) { log("preview:main-error", { repo, error: String(e) }); }
   }
 
@@ -907,7 +941,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     const w = wanted.get(p.issue);
     if (!w || w.sha !== p.sha || !p.running) {
       await stopPreview(cfg, p);
-      log("preview:stopped", { repo, issue: p.issue, reason: !w ? (p.issue === 0 ? "main-Vorschau aus" : "kein offener PR") : w.sha !== p.sha ? "neuer Stand" : "abgestürzt" });
+      log("preview:stopped", { repo, issue: p.issue, reason: !w ? (p.issue === 0 ? "main-Vorschau nicht mehr gewünscht" : "kein offener PR") : w.sha !== p.sha ? "neuer Stand" : "abgestürzt" });
       changed = true;
     }
   }
@@ -972,14 +1006,18 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     const pr = wanted.get(p.issue);
     if (!pr) continue;
     const link = previewLink(cfg, p.slot);
-    const key = `${repo}#${pr.number}@${link}@${p.sha}`;
+    const key = `${repo}#${pr.number}@${pr.url}@${link}@${p.sha}`;
     if (previewNoticePosted.has(key)) continue;
     if (!(await previewReady(p.slot))) continue; // App baut noch: nächster Durchlauf
     if (p.issue === 0) {
-      // main-Vorschau: Link einmal in die README, kein Kommentar
+      // main-Vorschau: Link in die README; bei Bedarf-Vorschau zusätzlich als Kommentar im Issue mit Label preview
       try {
-        if (await updateFile(repo, "README.md", (t) => readmeWithPreview(t, link), "docs: Link zur Vorschau von main")) log("readme:preview", { repo, url: link });
+        if (await updateFile(repo, "README.md", (t) => readmeWithPreview(t, link, onDemand), "docs: Link zur Vorschau von main")) log("readme:preview", { repo, url: link });
       } catch (e) { log("readme:error", { repo, error: String(e) }); }
+      if (previewIssue && !hasNotice(previewIssue.comments, link, p.sha)) {
+        const hours = cfg.preview.mainHours ?? 8;
+        await comment(repo, previewIssue.number, "preview", `### 🔍 Vorschau von ${defaultBranch} läuft\n\n${link}/\n\nStand \`${p.sha.slice(0, 7)}\` · Login: \`factory\`\n\n_Nach jedem Merge baut sie neu. Issue schließen beendet sie; nach ${hours} Stunden endet sie von selbst._`);
+      }
       previewNoticePosted.add(key);
       log("preview:ready", { repo, branch: defaultBranch, url: link, sha: p.sha.slice(0, 7) });
       continue;
