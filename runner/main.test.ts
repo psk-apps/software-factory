@@ -695,3 +695,49 @@ test("Vorschau-Umgebung: preview.env pro Repo, saubere Umgebung für compose", a
   const env = cleanEnv({ PATH: "/bin", HOME: "/root", CLAUDE_CODE_OAUTH_TOKEN: "x", WEBHOOK: "y" }, { APP_PORT: "1" });
   assert.deepEqual(env, { PATH: "/bin", HOME: "/root", APP_PORT: "1" });
 });
+
+test("Umgebung: .env.example lesen, Formular anwenden, geheime Werte nie anzeigen", async () => {
+  const { parseEnvExample, renderEnvPage } = await import("./dashboard.ts");
+  const { applyEnvForm, previewEnv } = await import("./main.ts");
+  const vars = parseEnvExample(`# Mailversand für das Kontaktformular
+# Server und Port
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587   # Standard
+SMTP_PASSWORD=
+
+export SITE_URL="https://example.com"
+kaputt
+`);
+  assert.deepEqual(vars.map((v) => v.name), ["SMTP_HOST", "SMTP_PORT", "SMTP_PASSWORD", "SITE_URL"]);
+  assert.equal(vars[0].description, "Mailversand für das Kontaktformular Server und Port");
+  assert.equal(vars[1].example, "587");
+  assert.equal(vars[3].example, "https://example.com");
+  assert.equal(vars[2].secret, true);
+  assert.equal(vars[0].secret, false);
+
+  const cur = { SMTP_HOST: "alt", SMTP_PASSWORD: "geheim" };
+  let r = applyEnvForm(cur, [["v:SMTP_HOST", "neu"], ["v:SMTP_PASSWORD", ""], ["v:SMTP_PORT", "587"]]);
+  assert.deepEqual(r.values, { SMTP_HOST: "neu", SMTP_PASSWORD: "geheim", SMTP_PORT: "587" }, "leer = unverändert");
+  r = applyEnvForm(cur, [["del:SMTP_PASSWORD", "on"], ["new:name", "FOO"], ["new:value", "1"]]);
+  assert.deepEqual(r.values, { SMTP_HOST: "alt", FOO: "1" });
+  assert.ok(applyEnvForm(cur, [["new:name", "APP_PORT"]]).error);
+  assert.ok(applyEnvForm(cur, [["new:name", "a-b"]]).error);
+  assert.deepEqual(applyEnvForm(cur, [["v:COMPOSE_FILE", "x"]]).values, cur, "reservierte Namen ignoriert");
+
+  const html = renderEnvPage({ repo: "o/r", token: "T", vars, values: cur, fromConfig: ["SITE_URL"], exampleFound: true });
+  assert.ok(!html.includes("geheim"), "Passwort wird nie ausgegeben");
+  assert.ok(html.includes('value="alt"'), "normale Werte vorausgefüllt");
+  assert.ok(html.includes('type="password" id="v-SMTP_PASSWORD"'));
+  assert.ok(html.includes("aus config.json") && html.includes("fehlt"));
+
+  const cfg: any = { preview: { host: "h", password: "p", env: { "o/r": { A: "config", B: "config" } } } };
+  assert.deepEqual(previewEnv(cfg, "o/r", { "o/r": { B: "dashboard" } }), { A: "config", B: "dashboard" }, "Dashboard gewinnt");
+});
+
+test("Dashboard: Repo-Karte zeigt Stand der Umgebung", async () => {
+  const { renderDashboard } = await import("./dashboard.ts");
+  const html = renderDashboard({ updatedAt: "x", token: "T", previews: [], repos: [
+    { repo: "o/r", url: "https://github.com/o/r", mainMode: "off", prs: [], issues: [], env: { set: 1, total: 3, missing: ["A", "B"] } },
+  ] });
+  assert.ok(html.includes("1/3 gesetzt") && html.includes('href="/env?repo=o%2Fr"'));
+});

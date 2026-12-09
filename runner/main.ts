@@ -5,11 +5,11 @@
 
 import {
   appendFileSync, closeSync, constants, existsSync, fchownSync, fstatSync, mkdirSync, openSync, readFileSync, readSync,
-  rmSync, statSync, writeFileSync, writeSync, chownSync, realpathSync,
+  rmSync, statSync, writeFileSync, writeSync, chownSync, realpathSync, renameSync,
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { esc, githubHref, renderDashboard, type DashData, type DashItem, type DashPreview, type DashRepo } from "./dashboard.ts";
+import { esc, githubHref, parseEnvExample, renderDashboard, renderEnvPage, type DashData, type EnvVar, type DashItem, type DashPreview, type DashRepo } from "./dashboard.ts";
 
 export type Config = {
   repos: string[];
@@ -150,13 +150,42 @@ const compose = (args: string[], env: Record<string, string>, timeoutMs?: number
 
 const RESERVED_ENV = /^(APP_PORT|COMPOSE_.*|DOCKER_.*|PATH|HOME)$/;
 /** Umgebungsvariablen für die Vorschau eines Repos aus preview.env ("*" für alle, dann das Repo). */
-export function previewEnv(cfg: Config, repo: string): Record<string, string> {
+export function previewEnv(cfg: Config, repo: string, stored: Record<string, Record<string, string>> = readStoredEnv(cfg)): Record<string, string> {
   const all = cfg.preview?.env ?? {};
-  const repoKey = Object.keys(all).find((k) => k.toLowerCase() === repo.toLowerCase());
-  const merged = { ...(all["*"] ?? {}), ...(repoKey ? all[repoKey] : {}) };
+  const pick = (m: Record<string, Record<string, string>>) => m[Object.keys(m).find((k) => k.toLowerCase() === repo.toLowerCase()) ?? ""] ?? {};
+  // Reihenfolge: config "*" → config Repo → im Dashboard gesetzt (gewinnt)
+  const merged = { ...(all["*"] ?? {}), ...pick(all), ...pick(stored) };
   return Object.fromEntries(Object.entries(merged)
     .filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && !RESERVED_ENV.test(k) && typeof v === "string"));
 }
+export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** Im Dashboard gesetzte Werte: nur auf der VM, Datei nur für den Runner lesbar. */
+const storedEnvFile = (cfg: Config) => join(cfg.dataDir, "preview-env.json");
+export function readStoredEnv(cfg: Config): Record<string, Record<string, string>> {
+  try { return JSON.parse(readFileSync(storedEnvFile(cfg), "utf8")); } catch { return {}; }
+}
+function writeStoredEnv(cfg: Config, data: Record<string, Record<string, string>>) {
+  mkdirSync(cfg.dataDir, { recursive: true });
+  const file = storedEnvFile(cfg);
+  writeFileSync(file + ".tmp", JSON.stringify(data, null, 2), { mode: 0o600 });
+  renameSync(file + ".tmp", file);
+}
+/** Formular des Dashboards anwenden: v:NAME = neuer Wert (leer = unverändert), del:NAME = entfernen, new:name/new:value. */
+export function applyEnvForm(current: Record<string, string>, form: [string, string][]): { values: Record<string, string>; error?: string } {
+  const values = { ...current };
+  const get = (k: string) => form.find(([x]) => x === k)?.[1] ?? "";
+  for (const [k, v] of form) {
+    if (k.startsWith("v:")) { const name = k.slice(2); if (ENV_NAME.test(name) && !RESERVED_ENV.test(name) && v !== "") values[name] = v; }
+  }
+  for (const [k] of form) if (k.startsWith("del:")) delete values[k.slice(4)];
+  const newName = get("new:name").trim();
+  if (newName) {
+    if (!ENV_NAME.test(newName) || RESERVED_ENV.test(newName)) return { values: current, error: `Ungültiger Name: ${newName}` };
+    values[newName] = get("new:value");
+  }
+  return { values };
+}
+
 /** Kurzer Fingerabdruck, damit geänderte Werte die Vorschau neu starten (ohne die Werte selbst im Label). */
 export const previewEnvHash = (env: Record<string, string>) =>
   Object.keys(env).length ? createHash("sha256").update(JSON.stringify(Object.entries(env).sort())).digest("hex").slice(0, 12) : "";
@@ -1781,7 +1810,15 @@ async function tick(cfg: Config) {
 
 const DASH_PORT = 4000;
 const DASH_TOKEN = randomBytes(16).toString("hex");
-type DashRepoData = { url: string; prs: (DashItem & { head: string })[]; issues: DashItem[]; previewIssue?: DashItem };
+type DashRepoData = { url: string; prs: (DashItem & { head: string })[]; issues: DashItem[]; previewIssue?: DashItem; envVars?: EnvVar[] };
+
+/** .env.example aus dem Standard-Branch: welche Variablen die App erwartet (null = keine Datei). */
+async function fetchEnvExample(repo: string): Promise<EnvVar[] | undefined> {
+  try {
+    const b64 = (await gh(["api", `repos/${repo}/contents/.env.example`, "--jq", ".content"])).replace(/\s/g, "");
+    return parseEnvExample(Buffer.from(b64, "base64").toString("utf8"));
+  } catch { return undefined; }
+}
 const dash = { at: 0, dirty: true, loaded: false, repos: new Map<string, DashRepoData>(), hubIssues: [] as DashItem[], message: "", messageAt: 0 };
 
 // Live-Updates: offene Dashboard-Seiten hören auf /events. Geändert hat sich etwas, wenn die angezeigten Daten
@@ -1825,10 +1862,11 @@ async function doRefreshDashboard(cfg: Config, repos: string[]) {
   const next = new Map<string, DashRepoData>();
   await Promise.all(repos.map(async (repo) => {
     try {
-      const [issues, prs] = await Promise.all([
+      const [issues, prs, envVars] = await Promise.all([
         gh(["issue", "list", "-R", repo, "--state", "open", "--json", "number,title,url,labels", "--limit", "50"]).then((o) => JSON.parse(o) as Issue[]),
         gh(["pr", "list", "-R", repo, "--state", "open", "--json", "number,title,url,headRefName", "--limit", "30"])
           .then((o) => JSON.parse(o) as { number: number; title: string; url: string; headRefName: string }[]),
+        fetchEnvExample(repo),
       ]);
       const preview = issues.find((i) => i.labels.some((l) => l.name === "preview"));
       next.set(repo, {
@@ -1836,6 +1874,7 @@ async function doRefreshDashboard(cfg: Config, repos: string[]) {
         issues: issues.filter((i) => i !== preview).map((i) => ({ number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? undefined })),
         prs: prs.map((p) => ({ number: p.number, title: p.title, url: p.url, head: p.headRefName })),
         previewIssue: preview ? { number: preview.number, title: preview.title, url: preview.url } : undefined,
+        envVars,
       });
     } catch (e) {
       log("dashboard:error", { repo, error: String(e) });
@@ -1870,10 +1909,16 @@ async function dashboardData(cfg: Config): Promise<DashData> {
     return { repo: p.repo, kind: "pr", issue: p.issue, link, sha: p.sha, ready: ready[i], title: pr?.title,
       prUrl: pr?.url, issueUrl: `https://github.com/${p.repo}/issues/${p.issue}` };
   }).sort((x, y) => x.repo.localeCompare(y.repo) || x.issue - y.issue);
+  const stored = readStoredEnv(cfg);
   const repos: DashRepo[] = [...dash.repos.entries()].sort(([x], [y]) => x.localeCompare(y)).map(([repo, r]): DashRepo => {
     const main = items.find((p) => p.repo === repo && p.kind === "main");
     return {
       repo, url: r.url, prs: r.prs, issues: r.issues, previewIssue: r.previewIssue,
+      env: r.envVars?.length ? (() => {
+        const have = previewEnv(cfg, repo, stored);
+        const missing = r.envVars!.filter((v) => !(v.name in have)).map((v) => v.name);
+        return { set: r.envVars!.length - missing.length, total: r.envVars!.length, missing };
+      })() : undefined,
       mainLink: main?.ready ? main.link : undefined,
       mainMode: cfg.preview?.main === true || (main && !r.previewIssue) ? "always" : onDemand ? "on-demand" : "off",
     };
@@ -1920,6 +1965,35 @@ function startDashboard(cfg: Config) {
           });
           req.signal.addEventListener("abort", () => dashClients.delete(ctrl));
           return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" } });
+        }
+        if (url.pathname === "/env") {
+          const live = (() => { try { return loadConfig(); } catch { return cfg; } })();
+          let repo = url.searchParams.get("repo") ?? "";
+          let message: string | undefined;
+          if (req.method === "POST") {
+            const form = await req.formData();
+            repo = String(form.get("repo") ?? "");
+            if (form.get("token") !== DASH_TOKEN) message = "Sitzung abgelaufen, bitte erneut speichern.";
+            else if (dash.repos.has(repo)) {
+              const all = readStoredEnv(live);
+              const entries = [...form.entries()].map(([k, v]) => [k, String(v)] as [string, string]);
+              const { values, error } = applyEnvForm(all[repo] ?? {}, entries);
+              if (error) message = esc(error);
+              else {
+                if (Object.keys(values).length) all[repo] = values; else delete all[repo];
+                writeStoredEnv(live, all);
+                log("dashboard:env-saved", { repo, names: Object.keys(values) }); // nur Namen, keine Werte
+                message = "Gespeichert. Laufende Vorschauen starten in 1–2 Minuten mit den neuen Werten neu.";
+                dash.dirty = true; wake(); dashKick?.();
+              }
+            }
+          }
+          if (!dash.repos.has(repo)) return new Response("unbekanntes Repo", { status: 400 });
+          const r = dash.repos.get(repo)!;
+          const fromConfig = Object.keys(previewEnv(live, repo, {}));
+          return new Response(renderEnvPage({ repo, token: DASH_TOKEN, vars: r.envVars ?? [], values: readStoredEnv(live)[repo] ?? {},
+            fromConfig, exampleFound: !!r.envVars, message }),
+            { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
         }
         if (req.method === "GET" && url.pathname === "/") {
           return new Response(renderDashboard(await dashboardData(cfg), { android: isAndroid(req) }), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
