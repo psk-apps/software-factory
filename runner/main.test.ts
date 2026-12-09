@@ -750,3 +750,24 @@ test("Umgebung: Zufallswert-Werkzeug bei geheimen Feldern", async () => {
   assert.ok(html.includes('data-for="new-value"'), "weitere Variable hat Generator");
   assert.ok(html.includes("crypto.getRandomValues"));
 });
+
+test("Umgebung: Passwort wird als Werkzeug-Hash gespeichert, TOTP als Base32", async () => {
+  const { hashPassword, hashFormPasswords, applyEnvForm } = await import("./main.ts");
+  const { parseEnvExample, renderEnvPage, envKind } = await import("./dashboard.ts");
+  const h = await hashPassword("werkzeug", "geheimespasswort");
+  assert.match(h, /^scrypt:32768:8:1\$[A-Za-z0-9]{16}\$[0-9a-f]{128}$/);
+  assert.deepEqual(envKind("ADMIN_PASSWORD_HASH"), { hash: "werkzeug" });
+  assert.deepEqual(envKind("LOGIN_HASH", "bcrypt"), { hash: "bcrypt" });
+  assert.deepEqual(envKind("ADMIN_TOTP_SECRET"), { base32: true });
+  assert.deepEqual(envKind("SMTP_PASSWORD"), {});
+  const vars = parseEnvExample("ADMIN_PASSWORD_HASH=\nADMIN_TOTP_SECRET=\n");
+  const r = await hashFormPasswords([["v:ADMIN_PASSWORD_HASH", "alt"], ["pw:ADMIN_PASSWORD_HASH", "neuespasswort123"]], vars);
+  const values = applyEnvForm({}, r.form).values;
+  assert.match(values.ADMIN_PASSWORD_HASH, /^scrypt:/, "Passwort gewinnt vor eingetragenem Hash");
+  assert.ok(!JSON.stringify(values).includes("neuespasswort123"), "Klartext wird nicht gespeichert");
+  assert.ok((await hashFormPasswords([["pw:ADMIN_PASSWORD_HASH", "kurz"]], vars)).error);
+  assert.ok((await hashFormPasswords([["pw:SITE_URL", "irgendwas12"]], [])).error);
+  const html = renderEnvPage({ repo: "o/r", token: "T", vars, values: {}, fromConfig: [], exampleFound: true });
+  assert.ok(html.includes('name="pw:ADMIN_PASSWORD_HASH"'));
+  assert.ok(html.includes('data-for="v-ADMIN_TOTP_SECRET" data-charset="base32"'));
+});

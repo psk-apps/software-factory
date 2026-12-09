@@ -8,8 +8,8 @@ import {
   rmSync, statSync, writeFileSync, writeSync, chownSync, realpathSync, renameSync,
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { esc, githubHref, parseEnvExample, renderDashboard, renderEnvPage, type DashData, type EnvVar, type DashItem, type DashPreview, type DashRepo } from "./dashboard.ts";
+import { createHash, createHmac, randomBytes, randomInt, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
+import { envKind, esc, githubHref, parseEnvExample, type HashFormat, renderDashboard, renderEnvPage, type DashData, type EnvVar, type DashItem, type DashPreview, type DashRepo } from "./dashboard.ts";
 
 export type Config = {
   repos: string[];
@@ -186,6 +186,38 @@ export function applyEnvForm(current: Record<string, string>, form: [string, str
     values[newName] = get("new:value");
   }
   return { values };
+}
+
+/** Passwort-Hash wie die Bibliothek der App ihn prüft. werkzeug = generate_password_hash(pw, method="scrypt"). */
+export async function hashPassword(format: HashFormat, password: string): Promise<string> {
+  if (format === "werkzeug") {
+    const ABC = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    const salt = Array.from({ length: 16 }, () => ABC[randomInt(ABC.length)]).join("");
+    const [n, r, p] = [32768, 8, 1];
+    const key = await new Promise<Buffer>((ok, fail) =>
+      scryptCb(password, salt, 64, { N: n, r, p, maxmem: 132 * n * r * p }, (e, k) => e ? fail(e) : ok(k)));
+    return `scrypt:${n}:${r}:${p}$${salt}$${key.toString("hex")}`;
+  }
+  const bun = (globalThis as any).Bun;
+  if (!bun?.password) throw new Error(`${format} braucht Bun`);
+  return bun.password.hash(password, { algorithm: format === "bcrypt" ? "bcrypt" : "argon2id" });
+}
+
+/** pw:NAME aus dem Formular in v:NAME = Hash umwandeln (Format aus .env.example). Das Passwort selbst wird verworfen. */
+export async function hashFormPasswords(form: [string, string][], vars: { name: string; hash?: HashFormat }[]): Promise<{ form: [string, string][]; error?: string }> {
+  const rest: [string, string][] = [];
+  const hashed: [string, string][] = [];
+  for (const [k, v] of form) {
+    if (!k.startsWith("pw:")) { rest.push([k, v]); continue; }
+    if (!v) continue;
+    const name = k.slice(3);
+    const format = vars.find((x) => x.name === name)?.hash ?? envKind(name).hash;
+    if (!format) return { form, error: `${name} ist kein Passwort-Hash` };
+    if (v.length < 8) return { form, error: `Passwort für ${name} ist zu kurz (mindestens 8 Zeichen)` };
+    hashed.push([`v:${name}`, await hashPassword(format, v)]);
+  }
+  // Ans Ende: Ein eingegebenes Passwort hat Vorrang vor einem gleichzeitig eingetragenen Hash
+  return { form: [...rest, ...hashed] };
 }
 
 /** Kurzer Fingerabdruck, damit geänderte Werte die Vorschau neu starten (ohne die Werte selbst im Label). */
@@ -1978,8 +2010,9 @@ function startDashboard(cfg: Config) {
             if (form.get("token") !== DASH_TOKEN) message = "Sitzung abgelaufen, bitte erneut speichern.";
             else if (dash.repos.has(repo)) {
               const all = readStoredEnv(live);
-              const entries = [...form.entries()].map(([k, v]) => [k, String(v)] as [string, string]);
-              const { values, error } = applyEnvForm(all[repo] ?? {}, entries);
+              const raw = [...form.entries()].map(([k, v]) => [k, String(v)] as [string, string]);
+              const hashed = await hashFormPasswords(raw, dash.repos.get(repo)?.envVars ?? []);
+              const { values, error } = hashed.error ? { values: {}, error: hashed.error } : applyEnvForm(all[repo] ?? {}, hashed.form);
               if (error) message = esc(error);
               else {
                 if (Object.keys(values).length) all[repo] = values; else delete all[repo];

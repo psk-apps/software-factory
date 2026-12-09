@@ -13,8 +13,19 @@ export type DashRepo = {
 };
 
 /** Eine Variable aus .env.example (Name, Beschreibung aus den Kommentarzeilen davor, Beispielwert). */
-export type EnvVar = { name: string; description: string; example: string; secret: boolean };
+export type HashFormat = "werkzeug" | "bcrypt" | "argon2";
+export type EnvVar = { name: string; description: string; example: string; secret: boolean; hash?: HashFormat; base32?: boolean };
 const SECRET_NAME = /(PASS|SECRET|TOKEN|KEY|HASH|CREDENTIAL|PRIVATE)/i;
+/** Art der Variable aus Name und Beschreibung: Passwort-Hash (mit Format) oder TOTP-Geheimnis (Base32). */
+export function envKind(name: string, description = ""): Pick<EnvVar, "hash" | "base32"> {
+  const text = `${name} ${description}`;
+  if (/_HASH$/i.test(name) || /passwor[dt][- ]?hash/i.test(description)) {
+    return { hash: /argon2/i.test(text) ? "argon2" : /bcrypt/i.test(text) ? "bcrypt" : "werkzeug" };
+  }
+  if (/(TOTP|OTP_SECRET|2FA_SECRET|MFA_SECRET)/i.test(name) || /base32/i.test(description)) return { base32: true };
+  return {};
+}
+const HASH_TEXT: Record<HashFormat, string> = { werkzeug: "Werkzeug/Flask (scrypt)", bcrypt: "bcrypt", argon2: "Argon2id" };
 
 /** Liest .env.example: `# Beschreibung` über `NAME=beispiel`. Leere Zeile trennt Beschreibungen. */
 export function parseEnvExample(text: string): EnvVar[] {
@@ -27,7 +38,8 @@ export function parseEnvExample(text: string): EnvVar[] {
     const m = line.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
     if (m && !out.some((v) => v.name === m[1])) {
       const example = m[2].replace(/\s+#.*$/, "").replace(/^(['"])(.*)\1$/, "$2");
-      out.push({ name: m[1], description: comment.join(" "), example, secret: SECRET_NAME.test(m[1]) });
+      const description = comment.join(" ");
+      out.push({ name: m[1], description, example, secret: SECRET_NAME.test(m[1]), ...envKind(m[1], description) });
     }
     comment = [];
   }
@@ -294,11 +306,24 @@ export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): 
 }
 
 /** Werkzeugzeile unter einem Feld: Länge wählen, Zufallswert erzeugen, anzeigen, kopieren. */
-const randomTools = (id: string) => `<div class="rand" data-for="${esc(id)}">
-  <label class="len">Länge <input type="number" min="8" max="256" step="1" value="48" inputmode="numeric"></label>
+const randomTools = (id: string, base32 = false) => `<div class="rand" data-for="${esc(id)}"${base32 ? ` data-charset="base32"` : ""}>
+  <label class="len">Länge <input type="number" min="8" max="256" step="1" value="${base32 ? 32 : 48}" inputmode="numeric"></label>
   <button type="button" class="secondary gen">🎲 Zufallswert</button>
   <button type="button" class="ghost show">anzeigen</button>
   <button type="button" class="ghost copy">kopieren</button>
+</div>`;
+
+/** Passwort eingeben, gespeichert wird nur der Hash (berechnet auf der VM beim Speichern). */
+const hashTools = (name: string, format: HashFormat) => `<div class="pwhash">
+  <label class="inline" for="pw-${esc(name)}" style="margin:10px 0 4px;color:var(--fg);font-weight:600">Passwort eingeben → wird als Hash gespeichert</label>
+  <input type="password" id="pw-${esc(name)}" name="pw:${esc(name)}" autocomplete="new-password" minlength="8" placeholder="neues Passwort (mind. 8 Zeichen)">
+  <p class="hint" style="margin-top:6px">Format: ${esc(HASH_TEXT[format])}. Das Passwort selbst wird nicht gespeichert. Oben steht nur der fertige Hash (falls du ihn schon hast).</p>
+  <div class="rand" data-for="pw-${esc(name)}">
+    <label class="len">Länge <input type="number" min="12" max="128" step="1" value="20" inputmode="numeric"></label>
+    <button type="button" class="secondary gen">🎲 Zufallspasswort</button>
+    <button type="button" class="ghost show">anzeigen</button>
+    <button type="button" class="ghost copy">kopieren</button>
+  </div>
 </div>`;
 
 export type EnvPageData = {
@@ -309,7 +334,7 @@ export type EnvPageData = {
 /** Seite zum Setzen der Umgebungsvariablen für Vorschauen eines Repos. Geheime Werte werden nie angezeigt. */
 export function renderEnvPage(d: EnvPageData): string {
   const known = new Set(d.vars.map((v) => v.name));
-  const extra = Object.keys(d.values).filter((k) => !known.has(k)).map((name) => ({ name, description: "", example: "", secret: SECRET_NAME.test(name) }));
+  const extra = Object.keys(d.values).filter((k) => !known.has(k)).map((name): EnvVar => ({ name, description: "", example: "", secret: SECRET_NAME.test(name), ...envKind(name) }));
   const field = (v: EnvVar) => {
     const has = v.name in d.values;
     const value = has && !v.secret ? d.values[v.name] : "";
@@ -319,7 +344,7 @@ export function renderEnvPage(d: EnvPageData): string {
       ${v.description ? `<p class="hint" style="margin-top:4px">${esc(v.description)}</p>` : `<div style="height:8px"></div>`}
       <input type="${v.secret ? "password" : "text"}" id="v-${esc(v.name)}" name="v:${esc(v.name)}" value="${esc(value)}" autocomplete="off" autocapitalize="off" spellcheck="false"
         placeholder="${esc(has && v.secret ? "•••••• gesetzt (leer lassen = unverändert)" : v.example ? `z. B. ${v.example}` : "")}">
-      ${v.secret ? randomTools(`v-${v.name}`) : ""}
+      ${v.hash ? hashTools(v.name, v.hash) : v.secret ? randomTools(`v-${v.name}`, v.base32) : ""}
       ${has ? `<label class="inline"><input type="checkbox" name="del:${esc(v.name)}"> entfernen</label>` : ""}
     </section>`;
   };
@@ -351,13 +376,14 @@ export function renderEnvPage(d: EnvPageData): string {
 <script>
 // Zufallswerte im Browser erzeugen (crypto.getRandomValues, ohne Verzerrung). Nichts verlässt das Gerät bis zum Speichern.
 (() => {
-  const ABC = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  function random(n) {
+  const SETS = { alnum: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", base32: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567" };
+  function random(n, abc) {
+    const limit = 256 - (256 % abc.length); // nur Bytes unter einem Vielfachen der Länge: gleichverteilt
     let out = "";
     const buf = new Uint8Array(n * 2);
     while (out.length < n) {
       crypto.getRandomValues(buf);
-      for (const b of buf) { if (b < 248 && out.length < n) out += ABC[b % 62]; } // 248 = 4 × 62: gleichverteilt
+      for (const b of buf) { if (b < limit && out.length < n) out += abc[b % abc.length]; }
     }
     return out;
   }
@@ -366,9 +392,9 @@ export function renderEnvPage(d: EnvPageData): string {
     const len = box.querySelector("input[type=number]");
     const show = box.querySelector(".show");
     box.querySelector(".gen").addEventListener("click", () => {
-      const n = Math.min(256, Math.max(8, parseInt(len.value, 10) || 48));
+      const n = Math.min(+len.max || 256, Math.max(+len.min || 8, parseInt(len.value, 10) || 48));
       len.value = n;
-      input.value = random(n);
+      input.value = random(n, SETS[box.dataset.charset] || SETS.alnum);
       input.type = "text"; show.textContent = "verbergen";
       input.dispatchEvent(new Event("input"));
     });
