@@ -40,7 +40,7 @@ Niemand liest deinen Chat. Du sprichst mit dem Menschen nur über `factory-repor
 - Schreib die Spec nach [template.md](template.md) in eine Datei außerhalb des Repos (z. B. `/work/spec-draft.md`):
   - Akzeptanzkriterien auf Deutsch, nummeriert, `- [ ] AK-1: Angenommen …, wenn …, dann …`, jedes direkt testbar.
   - Edge Cases (`EC-1` …), **Außerhalb des Umfangs**, **Product Decisions** mit Begründung und Datum.
-  - **Abhängigkeiten:** jedes Feature, auf das sich die Spec irgendwo bezieht (auch in Edge Cases), als `- PROJ-x (warum)`. Die Factory baut erst, wenn diese gemergt sind. Nur unter „Außerhalb des Umfangs“ Erwähntes ist keine Abhängigkeit.
+  - **Abhängigkeiten:** jedes Feature, auf das sich die Spec irgendwo bezieht (auch in Edge Cases), als `- PROJ-x (warum)`. Die Factory baut erst, wenn diese gemergt sind. Nur unter „Außerhalb des Umfangs“ Erwähntes ist keine Abhängigkeit. Format streng: je Zeile `- PROJ-x (warum)` oder genau `- Keine`; keine weiteren IDs in diesem Abschnitt. Ersetzt die Spec geplante Features aus der Karte, setz deren Status in `features/INDEX.md` auf `Verworfen (in PROJ-y enthalten)`.
   - Nur **WAS**, nie **WIE**: keine Technik-Entscheidungen, keine Dateinamen, kein Code.
 - `factory-report draft "<Kurzfassung in 3–6 Stichpunkten: Kern, wichtigste Entscheidungen, Anzahl AK, bewusst nicht enthalten>" --body-file /work/spec-draft.md` und beenden.
 

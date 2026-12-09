@@ -1339,8 +1339,30 @@ export function specPathOf(cfg: Config, issue: Issue): string | null {
  *  damit z. B. „Außerhalb des Umfangs: Speichern (PROJ-2)“ nicht als Abhängigkeit gilt. */
 export function specDependencies(spec: string, ownId?: string): string[] {
   const section = spec.match(/^##\s*Abhängigkeiten\s*$([\s\S]*?)(?=^##\s|(?![\s\S]))/m)?.[1] ?? "";
-  const ids = [...section.matchAll(/\bPROJ-\d+\b/gi)].map((m) => m[0].toUpperCase());
+  // Nur Listenpunkte, die mit einer ID beginnen („- PROJ-1 (…)“, „- PROJ-2, PROJ-3: …“). Erwähnungen im Fließtext
+  // wie „- Keine (deckt PROJ-1 bis PROJ-4 ab)“ sind keine Abhängigkeiten. Begründungen in Klammern zählen nicht.
+  const ids: string[] = [];
+  for (const line of section.split("\n")) {
+    const item = line.match(/^\s*[-*]\s*(PROJ-\d+\b[^(:–—]*)/i)?.[1];
+    if (item) for (const m of item.matchAll(/\bPROJ-\d+\b/gi)) ids.push(m[0].toUpperCase());
+  }
   return [...new Set(ids)].filter((id) => id !== ownId?.toUpperCase());
+}
+
+/** Features, die laut Feature-Karte nicht mehr gebaut werden (verworfen, obsolet, in einem anderen enthalten). */
+export function discardedFeatures(index: string): Set<string> {
+  const out = new Set<string>();
+  for (const line of index.split("\n")) {
+    const c = line.split("|").map((x) => x.trim());
+    if (c.length >= 5 && /^PROJ-\d+$/i.test(c[1]) && /verworfen|obsolet|entfällt|abgedeckt|enthalten in|in proj-\d+ enthalten/i.test(c[3])) out.add(c[1].toUpperCase());
+  }
+  return out;
+}
+
+async function discardedInRepo(repo: string): Promise<Set<string>> {
+  const index = await gh(["api", `repos/${repo}/contents/features/INDEX.md`, "--jq", ".content"])
+    .then((c) => Buffer.from(c.replace(/\s/g, ""), "base64").toString("utf8")).catch(() => "");
+  return discardedFeatures(index);
 }
 
 /** Voraussetzungen laut Spec, die noch nicht gemergt sind. */
@@ -1351,8 +1373,13 @@ async function openDependencies(cfg: Config, repo: string, issue: Issue): Promis
   try { spec = Buffer.from((await gh(["api", `repos/${repo}/contents/${path}`, "--jq", ".content"])).replace(/\s/g, ""), "base64").toString("utf8"); }
   catch { return []; }
   const own = issue.title.match(/^\s*(PROJ-\d+)\b/i)?.[1];
+  // Verworfene Features in der Feature-Karte sind keine Voraussetzung mehr
+  const discarded = await discardedInRepo(repo);
   const open: string[] = [];
-  for (const dep of specDependencies(spec, own)) if (!(await dependencyMerged(repo, dep))) open.push(dep);
+  for (const dep of specDependencies(spec, own)) {
+    if (discarded.has(dep)) continue;
+    if (!(await dependencyMerged(repo, dep))) open.push(dep);
+  }
   return open;
 }
 
@@ -1426,7 +1453,8 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       const st = getState(cfg, repo, issue.number);
       if (st.unblockedFor === needs.join(",")) continue;
       const open: string[] = [];
-      for (const dep of needs) if (!(await dependencyMerged(repo, dep))) open.push(dep);
+      const discarded = await discardedInRepo(repo);
+      for (const dep of needs) if (!discarded.has(dep) && !(await dependencyMerged(repo, dep))) open.push(dep);
       if (!open.length) {
         unblocked.add(issue.number);
         setState(cfg, repo, issue.number, { ...st, unblockedFor: needs.join(",") });
