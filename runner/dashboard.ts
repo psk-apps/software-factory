@@ -36,7 +36,7 @@ export function parseEnvExample(text: string): EnvVar[] {
 export type DashData = {
   updatedAt: string; previews: DashPreview[]; repos: DashRepo[]; loading?: boolean;
   hub?: { repo: string; url: string; issues: DashItem[] };
-  board?: string; message?: string; token: string;
+  board?: string; message?: string; token: string; version?: string;
 };
 
 const STAGE_TEXT: Record<string, string> = {
@@ -255,6 +255,7 @@ export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): 
   <h2>Repos <span class="n">${d.repos.length}</span></h2>
   ${d.loading ? `<p class="loading"><span class="spin"></span>Repos werden geladen …</p>` : ""}
   <div class="grid">${hub}${repos}</div>
+  ${d.version ? `<p class="muted" style="margin-top:24px;font-size:12px;text-align:center">Factory-Version <code>${esc(d.version)}</code> · aktualisiert sich nach jedem Merge selbst</p>` : ""}
 </main>
 <script>
 // Live: Der Server meldet Änderungen (Webhook, Vorschau gestartet/fertig) per Server-Sent Events,

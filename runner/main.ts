@@ -32,6 +32,8 @@ export type Config = {
   factoryRepo?: string;
   /** Verbesserungs-Lauf automatisch alle X Tage (zusätzlich zu `factory-improve`). Standard: aus */
   improve?: { everyDays?: number };
+  /** Neue Versionen von main automatisch übernehmen (Standard: an) */
+  autoUpdate?: boolean;
   /** Vorschau pro PR mit Passwortschutz (Nutzer "factory"). Mit domain über HTTPS, sonst http://<host>:<4000+slot> */
   /** main: Vorschau des Standard-Branches je Repo (Port 4101, 4102 … fest pro Repo).
    *  true = immer für alle Repos; "on-demand" = nur für Repos mit Topic factory-preview oder solange ein Issue mit Label
@@ -1925,7 +1927,7 @@ async function dashboardData(cfg: Config): Promise<DashData> {
   });
   return {
     updatedAt: new Intl.DateTimeFormat("de-DE", { timeZone: cfg.timeZone ?? "Europe/Berlin", dateStyle: "short", timeStyle: "medium" }).format(new Date()),
-    previews: items, repos, loading: !dash.loaded, token: DASH_TOKEN,
+    previews: items, repos, loading: !dash.loaded, token: DASH_TOKEN, version: factoryVersion || undefined,
     hub: cfg.hub ? { repo: cfg.hub.repo, url: `https://github.com/${cfg.hub.repo}`, issues: dash.hubIssues } : undefined,
     board: cfg.project ? `https://github.com/${cfg.project.owner.includes("/") ? cfg.project.owner : `orgs/${cfg.project.owner}`}/projects/${cfg.project.number}` : undefined,
     message: Date.now() - dash.messageAt < 120_000 ? dash.message : undefined,
@@ -2030,6 +2032,33 @@ function startDashboard(cfg: Config) {
   log("dashboard:listening", { port, url: `${cfg.preview.domain ? "https" : "http"}://${cfg.preview.domain ?? cfg.preview.host}:${DASH_PORT}/` });
 }
 
+// ---------- Automatisches Update ----------
+// Ein systemd-Timer (scripts/factory-update.sh) prüft alle 2 Minuten, ob main der Factory neuer ist, und rollt dann aus,
+// sobald kein Agent arbeitet. Nach einem Push (Webhook) stößt der Runner die Prüfung sofort an.
+const FACTORY_DIR = resolve(dirname(decodeURIComponent(new URL(import.meta.url).pathname)), "..");
+const UPDATE_TIMER = "/etc/systemd/system/factory-update.timer";
+let updateTimer: ReturnType<typeof setTimeout> | null = null;
+function requestUpdate(cfg: Config) {
+  if (cfg.autoUpdate === false || !existsSync(UPDATE_TIMER)) return;
+  if (updateTimer) clearTimeout(updateTimer);
+  // Kurz warten: Bei einem Merge kommen mehrere Ereignisse, und GitHub braucht einen Moment für den neuen Stand
+  updateTimer = setTimeout(() => {
+    updateTimer = null;
+    run(["systemctl", "start", "--no-block", "factory-update.service"]).catch((e) => log("update:error", { error: String(e) }));
+  }, 15_000);
+}
+async function ensureAutoUpdate(cfg: Config) {
+  if (cfg.autoUpdate === false || existsSync(UPDATE_TIMER) || process.getuid?.() !== 0) return;
+  try {
+    await run(["sh", join(FACTORY_DIR, "scripts", "install-autoupdate.sh")]);
+    log("update:installed", { timer: UPDATE_TIMER });
+  } catch (e) { log("update:error", { error: String(e) }); }
+}
+let factoryVersion = "";
+async function readVersion() {
+  try { factoryVersion = (await run(["git", "-C", FACTORY_DIR, "log", "-1", "--format=%h · %s"])).trim(); } catch {}
+}
+
 // ---------- Webhook: sofort reagieren statt auf die nächste Abfrage zu warten ----------
 // GitHub schickt bei Issues, Kommentaren und PRs eine Nachricht. Der Runner prüft nur die Signatur und
 // startet daraufhin sofort einen Durchlauf. Den Inhalt der Nachricht nutzt er nicht (keine neue Angriffsfläche).
@@ -2074,6 +2103,7 @@ function startWebhook(cfg: Config) {
       }
       const event = req.headers.get("x-github-event") ?? "";
       if (WAKE_EVENTS.has(event)) { dash.dirty = true; wake(); dashKick?.(); }
+      if (event === "push") requestUpdate(cfg);
       return new Response("ok", { status: 202 });
     },
   });
@@ -2120,6 +2150,9 @@ async function main() {
   });
   startWebhook(cfg);
   startDashboard(cfg);
+  await readVersion();
+  log("runner:version", { version: factoryVersion });
+  await ensureAutoUpdate(cfg);
   while (true) {
     try {
       cfg = loadConfig();
