@@ -4,6 +4,12 @@
 export type DashPreview = {
   repo: string; kind: "main" | "pr"; issue: number; link: string; sha: string; ready: boolean;
   title?: string; prUrl?: string; issueUrl?: string; stoppable?: boolean;
+  /** Schlüssel für die öffentliche Freigabe: 0 = main, sonst Issue-Nummer des PRs */
+  shareIssue?: number;
+};
+export type DashShare = {
+  url: string; locked: boolean; lockedAt?: string; failures: number; max: number;
+  active: { id: string; repo: string; what: string; expires: string; link: string }[];
 };
 export type DashItem = { number: number; title: string; url: string; stage?: string };
 export type DashRepo = {
@@ -50,6 +56,8 @@ export type DashData = {
   updatedAt: string; previews: DashPreview[]; repos: DashRepo[]; loading?: boolean;
   hub?: { repo: string; url: string; issues: DashItem[] };
   board?: string; message?: string; token: string; version?: string;
+  /** Öffentliche Freigaben; nur gesetzt, wenn in der Config eingeschaltet */
+  share?: DashShare;
 };
 
 const STAGE_TEXT: Record<string, string> = {
@@ -80,6 +88,18 @@ const form = (action: string, token: string, fields: Record<string, string>, lab
   `<input type="hidden" name="token" value="${esc(token)}">` +
   Object.entries(fields).map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join("") +
   `<button class="${cls}">${esc(label)}</button></form>`;
+/** Abschnitt „Öffentliche Freigaben“: laufende Freigaben und der Sperrzustand. */
+function shareSection(d: DashData): string {
+  const sh = d.share;
+  if (!sh) return "";
+  const lock = sh.locked
+    ? `<p class="msg" style="margin:0 0 10px"><b>Gesperrt.</b> Nach ${sh.max} Fehlversuchen${sh.lockedAt ? ` (${esc(sh.lockedAt)})` : ""} sind alle öffentlichen Freigaben widerrufen. Erzeuge bei einer Vorschau unten eine neue Freigabe, dann ist der Zugang wieder offen.</p>`
+    : sh.failures ? `<p class="hint">${sh.failures} von ${sh.max} Fehlversuchen seit der letzten Freigabe.</p>` : "";
+  const list = sh.active.length
+    ? `<ul class="items">${sh.active.map((x) => `<li><span class="title"><b>${esc(x.what)}</b><br><span class="muted">bis ${esc(x.expires)}</span></span>${form("/share/revoke", d.token, { id: x.id }, "Widerrufen", "danger")}</li>`).join("")}</ul>`
+    : `<p class="muted empty">Keine öffentliche Freigabe aktiv. Bei einer laufenden Vorschau auf „Öffentlich teilen“ tippen.</p>`;
+  return `<h2>Öffentliche Freigaben <span class="n">${sh.active.length}</span></h2><section class="card">${lock}${list}</section>`;
+}
 const short = (repo: string) => repo.split("/")[1] ?? repo;
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 /** Issues, bei denen du dran bist: Rückfrage beantworten, Review freigeben, Fehler ansehen. */
@@ -187,6 +207,8 @@ const pageHead = (title: string) => `<!DOCTYPE html>
   input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
   .hint { font-size: 13px; color: var(--muted); margin: 0 0 8px; } .warn { color: var(--warn); }
   .stack > * + * { margin-top: 10px; }
+  select { min-height: 40px; padding: 8px 10px; font: inherit; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--fg); }
+  .share-form { margin-top: 10px; }
   .rand { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
   .rand .len { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-weight: 400; font-size: 14px; color: var(--muted); }
   .rand input[type=number] { width: 72px; padding: 8px; font: inherit; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--fg); }
@@ -228,6 +250,10 @@ export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): 
             : `<span class="waiting"><span class="spin"></span>startet …</span>`}
           ${p.stoppable && p.issueUrl ? form("/preview/stop", d.token, { repo: p.repo, issue: String(p.issue) }, "Stoppen", "danger") : ""}
         </div>
+        ${d.share && p.ready && p.shareIssue !== undefined ? `<form method="post" action="/share/create" class="row share-form">
+          <input type="hidden" name="token" value="${esc(d.token)}"><input type="hidden" name="repo" value="${esc(p.repo)}"><input type="hidden" name="issue" value="${p.shareIssue}">
+          <select name="hours" aria-label="Gültig für"><option value="1">1 Stunde</option><option value="8">8 Stunden</option><option value="24" selected>24 Stunden</option><option value="168">7 Tage</option></select>
+          <button class="secondary">🔗 Öffentlich teilen</button></form>` : ""}
         <div class="row sub">
           <code>${esc(p.link.replace(/^https?:\/\//, ""))}</code> · <code>${esc(p.sha.slice(0, 7))}</code>
           ${p.prUrl ? ` · ${a(p.prUrl, "PR")}` : ""}${p.issueUrl ? ` · ${a(p.issueUrl, "Issue")}` : ""}
@@ -272,6 +298,7 @@ export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): 
   ${todo}
   <h2>Vorschauen <span class="n">${d.previews.length}</span></h2>
   ${previews}
+  ${shareSection(d)}
   <h2>Repos <span class="n">${d.repos.length}</span></h2>
   ${d.loading ? `<p class="loading"><span class="spin"></span>Repos werden geladen …</p>` : ""}
   <div class="grid">${hub}${repos}</div>
@@ -452,4 +479,29 @@ export function renderEnvPage(d: EnvPageData): string {
   });
 })();
 </script></body></html>`;
+}
+
+/** Ergebnis von „Öffentlich teilen“: Link und Code werden nur hier angezeigt (gespeichert wird nur ein Hash). */
+export function renderSharePage(d: { repo: string; what: string; link: string; token: string; expires: string; back: string }): string {
+  return `${pageHead("Freigabe")}
+<body><main>
+  <header class="top"><a class="pill" href="${esc(d.back)}">← Zurück</a><h1>Öffentlich geteilt</h1></header>
+  <p class="msg"><b>Nur jetzt sichtbar.</b> Der Code wird nicht gespeichert, nur sein Hash. Verlierst du ihn, erzeuge eine neue Freigabe.</p>
+  <section class="card stack" style="margin-top:12px">
+    <div><b>${esc(d.what)}</b> · ${esc(d.repo)}<div class="sub">gültig bis ${esc(d.expires)} · gesperrt nach 3 Fehlversuchen</div></div>
+    <div><label for="link">Link (enthält den Code)</label><input type="text" id="link" value="${esc(d.link)}" readonly onfocus="this.select()"></div>
+    <div><label for="code">Nur der Code</label><input type="text" id="code" value="${esc(d.token)}" readonly onfocus="this.select()"></div>
+    <div class="row"><button type="button" id="copy-link" class="wide">Link kopieren</button><button type="button" id="copy-code" class="secondary wide">Code kopieren</button></div>
+    <p class="hint">Wer den Link hat, kommt direkt rein. Wer nur die Adresse kennt, muss den Code eintippen.</p>
+  </section>
+<script>
+for (const [btn, input] of [["copy-link","link"],["copy-code","code"]]) {
+  const b = document.getElementById(btn), i = document.getElementById(input);
+  b.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(i.value); } catch { i.select(); document.execCommand("copy"); }
+    const t = b.textContent; b.textContent = "kopiert ✓"; setTimeout(() => { b.textContent = t; }, 1500);
+  });
+}
+</script>
+</main></body></html>`;
 }

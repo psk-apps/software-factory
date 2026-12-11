@@ -9,7 +9,8 @@ import {
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { createHash, createHmac, randomBytes, randomInt, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
-import { envKind, esc, githubHref, parseEnvExample, type HashFormat, renderDashboard, renderEnvPage, type DashData, type EnvVar, type DashItem, type DashPreview, type DashRepo } from "./dashboard.ts";
+import { createGateway, createShare, loadShares, prune, revokeShare, saveShares, MAX_FAILURES, type ShareState } from "./share.ts";
+import { envKind, esc, githubHref, parseEnvExample, type HashFormat, renderDashboard, renderEnvPage, renderSharePage, type DashShare, type DashData, type EnvVar, type DashItem, type DashPreview, type DashRepo } from "./dashboard.ts";
 
 export type Config = {
   repos: string[];
@@ -51,6 +52,8 @@ export type Config = {
   mergeMethod?: "squash" | "merge" | "rebase";
   /** Dashboard auf Port 4000 (hinter Caddy mit Passwort); läuft automatisch, wenn preview gesetzt ist. port = interner Port. */
   dashboard?: { enabled?: boolean; port?: number };
+  /** Öffentliche Freigabe von Vorschauen über Tailscale Funnel. url = öffentliche Adresse, z. B. https://software-factory.tail1234.ts.net:8443 */
+  share?: { url: string; port?: number };
   /** GitHub-Webhook: weckt den Runner sofort bei neuen Issues und Kommentaren (Abfrage bleibt als Rückfall). */
   webhook?: { secret: string; port?: number; host?: string; path?: string };
 };
@@ -2026,6 +2029,51 @@ async function doRefreshDashboard(cfg: Config, repos: string[]) {
   }
 }
 
+// ---------- Öffentliche Freigabe ----------
+// Ein kleiner Gateway-Server (nur 127.0.0.1) macht eine Vorschau mit Zugangscode erreichbar; Tailscale Funnel stellt ihn ins Internet.
+// Im Dashboard (nur per VPN) erzeugt man die Freigabe. Drei falsche Codes sperren alles, bis eine neue Freigabe erzeugt wird.
+let shares: ShareState | null = null;
+const sharesFile = (cfg: Config) => join(cfg.dataDir, "shares.json");
+const shareState = (cfg: Config): ShareState => (shares ??= loadShares(sharesFile(cfg)));
+function setShareState(cfg: Config, state: ShareState) {
+  shares = state;
+  saveShares(sharesFile(cfg), state);
+  dash.dirty = true;
+}
+let previewCache: { at: number; list: Preview[] } = { at: 0, list: [] };
+async function cachedPreviews(): Promise<Preview[]> { // pro Seitenaufruf kämen sonst mehrere docker-Aufrufe zusammen
+  if (Date.now() - previewCache.at > 3000) previewCache = { at: Date.now(), list: await listPreviews() };
+  return previewCache.list;
+}
+const shareWhat = (issue: number) => issue === 0 ? "main" : `PR #${issue}`;
+
+function startShareGateway(cfg: Config) {
+  if (!cfg.share) return;
+  const handle = createGateway({
+    get: () => shareState(cfg),
+    set: (st) => setShareState(cfg, st),
+    port: async (share) => {
+      const p = (await cachedPreviews()).find((x) => x.repo === share.repo && x.issue === share.issue && x.running);
+      return p ? INTERNAL_PORT(p.slot) : null;
+    },
+    log: (event, data) => log(event, data),
+  });
+  const port = cfg.share.port ?? 8790;
+  Bun.serve({ hostname: "127.0.0.1", port, idleTimeout: 120, maxRequestBodySize: 26 * 1024 * 1024, fetch: (req) => handle(req) });
+  log("share:listening", { port, url: cfg.share.url });
+}
+
+function shareData(cfg: Config): DashShare | undefined {
+  if (!cfg.share) return undefined;
+  const fmt = new Intl.DateTimeFormat("de-DE", { timeZone: cfg.timeZone ?? "Europe/Berlin", dateStyle: "short", timeStyle: "short" });
+  const st = prune(shareState(cfg), Date.now());
+  return {
+    url: cfg.share.url, locked: st.locked, failures: st.failures, max: MAX_FAILURES,
+    lockedAt: st.lockedAt ? fmt.format(new Date(st.lockedAt)) : undefined,
+    active: st.shares.map((x) => ({ id: x.id, repo: x.repo, what: `${x.repo.split("/")[1] ?? x.repo} · ${shareWhat(x.issue)}`, expires: fmt.format(new Date(x.expiresAt)), link: "" })),
+  };
+}
+
 async function dashboardData(cfg: Config): Promise<DashData> {
   const previews = await listPreviews();
   const ready = await Promise.all(previews.map((p) => p.running ? previewReady(p.slot) : Promise.resolve(false)));
@@ -2035,11 +2083,11 @@ async function dashboardData(cfg: Config): Promise<DashData> {
     const link = previewLink(cfg, p.slot);
     if (p.issue === 0) {
       return { repo: p.repo, kind: "main", issue: r?.previewIssue?.number ?? 0, link, sha: p.sha, ready: ready[i],
-        issueUrl: r?.previewIssue?.url, stoppable: onDemand && !!r?.previewIssue };
+        issueUrl: r?.previewIssue?.url, stoppable: onDemand && !!r?.previewIssue, shareIssue: 0 };
     }
     const pr = r?.prs.find((x) => x.head === `factory/${p.issue}`);
     return { repo: p.repo, kind: "pr", issue: p.issue, link, sha: p.sha, ready: ready[i], title: pr?.title,
-      prUrl: pr?.url, issueUrl: `https://github.com/${p.repo}/issues/${p.issue}` };
+      prUrl: pr?.url, issueUrl: `https://github.com/${p.repo}/issues/${p.issue}`, shareIssue: p.issue };
   }).sort((x, y) => x.repo.localeCompare(y.repo) || x.issue - y.issue);
   const stored = readStoredEnv(cfg);
   const repos: DashRepo[] = [...dash.repos.entries()].sort(([x], [y]) => x.localeCompare(y)).map(([repo, r]): DashRepo => {
@@ -2057,7 +2105,7 @@ async function dashboardData(cfg: Config): Promise<DashData> {
   });
   return {
     updatedAt: new Intl.DateTimeFormat("de-DE", { timeZone: cfg.timeZone ?? "Europe/Berlin", dateStyle: "short", timeStyle: "medium" }).format(new Date()),
-    previews: items, repos, loading: !dash.loaded, token: DASH_TOKEN, version: factoryVersion || undefined,
+    previews: items, repos, loading: !dash.loaded, token: DASH_TOKEN, version: factoryVersion || undefined, share: shareData(cfg),
     hub: cfg.hub ? { repo: cfg.hub.repo, url: `https://github.com/${cfg.hub.repo}`, issues: dash.hubIssues } : undefined,
     board: cfg.project ? `https://github.com/${cfg.project.owner.includes("/") ? cfg.project.owner : `orgs/${cfg.project.owner}`}/projects/${cfg.project.number}` : undefined,
     message: Date.now() - dash.messageAt < 120_000 ? dash.message : undefined,
@@ -2101,6 +2149,29 @@ function startDashboard(cfg: Config) {
         if (req.method === "GET" && url.pathname === "/vendor/qrcode.js") {
           return new Response(Bun.file(join(FACTORY_DIR, "runner", "vendor", "qrcode.js")),
             { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "max-age=86400" } });
+        }
+        if (req.method === "POST" && (url.pathname === "/share/create" || url.pathname === "/share/revoke")) {
+          if (!cfg.share) return new Response("Öffentliche Freigabe ist nicht eingeschaltet (share in der Config)", { status: 400 });
+          const form = await req.formData();
+          if (form.get("token") !== DASH_TOKEN) return back("Sitzung abgelaufen, bitte erneut versuchen.");
+          if (url.pathname === "/share/revoke") {
+            setShareState(cfg, revokeShare(shareState(cfg), String(form.get("id") ?? "")));
+            log("share:revoked", {});
+            dashKick?.();
+            return back("Freigabe widerrufen.");
+          }
+          const repo = String(form.get("repo") ?? "");
+          const issue = Number(form.get("issue"));
+          const hours = Math.min(168, Math.max(1, Number(form.get("hours")) || 24));
+          const running = (await listPreviews()).find((p) => p.repo === repo && p.issue === issue && p.running);
+          if (!dash.repos.has(repo) || !Number.isInteger(issue) || issue < 0 || !running) return back("Diese Vorschau läuft nicht (mehr).");
+          const made = createShare(shareState(cfg), { repo, issue, hours, now: Date.now() });
+          setShareState(cfg, made.state);
+          log("share:created", { repo, issue, hours }); // nie den Code loggen
+          dashKick?.();
+          const expires = new Intl.DateTimeFormat("de-DE", { timeZone: cfg.timeZone ?? "Europe/Berlin", dateStyle: "short", timeStyle: "short" }).format(new Date(made.share.expiresAt));
+          return new Response(renderSharePage({ repo, what: shareWhat(issue), token: made.token, link: `${cfg.share.url.replace(/\/$/, "")}/s/${made.token}`, expires, back: "/" }),
+            { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
         }
         if (url.pathname === "/env") {
           const live = (() => { try { return loadConfig(); } catch { return cfg; } })();
@@ -2288,6 +2359,7 @@ async function main() {
   });
   startWebhook(cfg);
   startDashboard(cfg);
+  startShareGateway(cfg);
   await readVersion();
   log("runner:version", { version: factoryVersion });
   await ensureAutoUpdate(cfg);
