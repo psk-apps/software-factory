@@ -898,3 +898,14 @@ test("Dashboard: Vorschau-Karte teilt über aufklappbares Teilen", async () => {
   const card = renderDashboard({ updatedAt: "x", token: "T", repos: [], share, previews: [{ repo: "o/app", kind: "main", prod: true, branch: "main", issue: 6, link: "http://h:4102", sha: "abc", ready: true, shareIssue: -1 }] } as any);
   assert.ok(card.includes('t-kind">main<') && card.includes('name="issue" value="-1"') && !card.includes('name="start"'));
 });
+
+test("Live-Arbeitsstand zählt nicht als Antwort und nicht als Factory-Stand", () => {
+  const i = issue([
+    c("alex", "<!-- software-factory:question:build -->\nFrage?"),
+    c("alex", "<!-- software-factory-progress -->\n### ⚙️ Arbeitsstand"),
+  ]);
+  assert.equal(humanCommentsSinceFactory(cfg(), i).length, 0, "Fortschritt des Bots ist keine Nutzerantwort");
+  assert.deepEqual(lastFactoryMarker(i), { status: "question", phase: "build" });
+  const p = buildPrompt(cfg(), "o/r", issue([c("alex", "<!-- software-factory-progress -->\nGEHEIMER-ARBEITSSTAND")]) as any, "build", "new");
+  assert.ok(!String(p).includes("GEHEIMER-ARBEITSSTAND"), "nicht im Prompt des Agenten");
+});

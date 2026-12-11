@@ -168,6 +168,10 @@ Tests für den Runner: `node --test runner/main.test.ts` (Node 22.6+, ohne GitHu
 
 MIT
 
+## Live-Arbeitsstand im Issue
+
+Solange Claude an einem Issue arbeitet, pflegt die Factory einen einzelnen Kommentar „⚙️ Arbeitsstand“: der Plan des Agenten (erledigt, aktuell, offen) und seine letzten Schritte (liest Datei, ändert Datei, führt Befehl aus, eigene Anmerkungen). Er wird alle 30 Sekunden bearbeitet, das löst keine Benachrichtigung aus. Nach dem Lauf bleibt ein eingeklapptes Protokoll. Tokens und Passwörter in Befehlen werden unkenntlich gemacht. Es ist keine Einstellung nötig.
+
 ## Test-Branch und Sammel-PR
 
 Mit `stagingBranch` in der Config gehen Feature-PRs in einen Branch `test`; ein Sammel-PR `test → main` rollt aus, wenn du ihn mergst. Siehe [docs/test-branch.md](docs/test-branch.md).

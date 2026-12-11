@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { createHash, createHmac, randomBytes, randomInt, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
+import { activityOf, PROGRESS_MARK, renderProgress, renderProgressDone } from "./progress.ts";
 import { createGateway, createShare, loadShares, prune, revokeShare, saveShares, MAX_FAILURES, type ShareState } from "./share.ts";
 import { envKind, esc, githubHref, parseEnvExample, type HashFormat, renderDashboard, renderEnvPage, renderSharePage, type DashShare, type DashData, type EnvVar, type DashItem, type DashPreview, type DashRepo } from "./dashboard.ts";
 
@@ -279,7 +280,8 @@ export function redact(text: string): string {
 /** approved: Mensch hat per Kommentar freigegeben, die Factory mergt sobald möglich (auch nach einer Konfliktlösung).
  *  conflictFor/conflictFixes: Stand, für den zuletzt eine Konfliktlösung gestartet wurde, und wie oft. */
 type IssueState = { lostRetries?: number; target?: string; limitResume?: boolean; unblockedFor?: string;
-  approved?: boolean; conflictFor?: string; conflictFixes?: number; conflictGivenUp?: boolean };
+  approved?: boolean; conflictFor?: string; conflictFixes?: number; conflictGivenUp?: boolean;
+  /** Kommentar mit dem Live-Arbeitsstand (Id), Start des Laufs, abgeschlossen */ progressId?: number; progressStart?: number; progressDone?: boolean };
 const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.json`);
 function getState(cfg: Config, repo: string, n: number): IssueState {
   try { return JSON.parse(readFileSync(stateFile(cfg, repo, n), "utf8")); } catch { return {}; }
@@ -403,7 +405,7 @@ export function reworksSinceApproval(issue: Issue): number {
 export function humanCommentsSinceFactory(cfg: Config, issue: Issue): Comment[] {
   let last = -1;
   issue.comments.forEach((c, i) => { if (isFactoryComment(c)) last = i; });
-  return issue.comments.slice(last + 1).filter((c) => !c.body.includes(MARK) && isTrusted(cfg, loginOf(c)));
+  return issue.comments.slice(last + 1).filter((c) => !c.body.includes(MARK) && !c.body.includes(PROGRESS_MARK) && isTrusted(cfg, loginOf(c)));
 }
 
 async function findPr(repo: string, n: number, state: "open" | "merged" | "all") {
@@ -566,7 +568,7 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     rework: `Rückgabe aus der Abnahme: Behebe die Befunde aus dem letzten Kommentar „Abnahme nicht bestanden" am offenen PR ${prUrl ?? ""}.`,
   };
   // Kommentare von nicht berechtigten Personen bekommt der Agent nicht zu sehen
-  const comments = issue.comments.map((c) => {
+  const comments = issue.comments.filter((c) => !c.body.includes(PROGRESS_MARK)).map((c) => {
     const who = loginOf(c) || "unbekannt";
     if (isFactoryComment(c)) return `### Factory · ${c.createdAt}\n${c.body.replace(/<!-- software-factory:[\w:]+ -->\n?/g, "")}`;
     if (!isTrusted(cfg, who)) return `### ${who} · ${c.createdAt}\n_(Kommentar ausgeblendet: ${who} ist für die Factory nicht berechtigt. Nicht beachten.)_`;
@@ -1799,6 +1801,50 @@ async function adoptAssigned(cfg: Config, repo: string, label: string) {
   }
 }
 
+// ---------- Live-Arbeitsstand ----------
+// Solange ein Job läuft, pflegt die Factory EINEN Kommentar im Issue (Plan und letzte Schritte des Agenten), alle 30 Sekunden neu.
+// Bearbeiten löst keine Benachrichtigung aus. Nach dem Lauf bleibt ein eingeklapptes Protokoll.
+const progressPushed = new Map<string, { at: number; body: string }>();
+function readTail(path: string, bytes: number): string {
+  try {
+    const size = statSync(path).size;
+    const fd = openSync(path, "r");
+    try {
+      const len = Math.min(size, bytes);
+      const buf = Buffer.alloc(len);
+      readSync(fd, buf, 0, len, size - len);
+      return buf.toString("utf8");
+    } finally { closeSync(fd); }
+  } catch { return ""; }
+}
+async function updateProgress(cfg: Config, repo: string, n: number, running: boolean) {
+  const st = getState(cfg, repo, n);
+  const key = `${repo}#${n}`;
+  const file = join(jobDir(cfg, repo, n), "claude.jsonl");
+  if (!running) {
+    if (!st.progressId || st.progressDone) return;
+    const body = renderProgressDone(activityOf(readTail(file, 3_000_000), 40), Date.now() - (st.progressStart ?? Date.now()));
+    await gh(["api", "-X", "PATCH", `repos/${repo}/issues/comments/${st.progressId}`, "-f", `body=${body}`]);
+    setState(cfg, repo, n, { ...st, progressDone: true });
+    progressPushed.delete(key);
+    return;
+  }
+  const prev = progressPushed.get(key);
+  if (prev && Date.now() - prev.at < 30_000) return;
+  let cur = st;
+  if (!st.progressId || st.progressDone) cur = { ...st, progressId: undefined, progressDone: false, progressStart: Date.now() }; // neuer Lauf: neuer Kommentar
+  const body = renderProgress(activityOf(readTail(file, 1_500_000)), Date.now() - (cur.progressStart ?? Date.now()));
+  if (body === prev?.body) { progressPushed.set(key, { at: Date.now(), body }); return; }
+  if (!cur.progressId) {
+    const created = JSON.parse(await gh(["api", `repos/${repo}/issues/${n}/comments`, "-f", `body=${body}`])) as { id: number };
+    cur = { ...cur, progressId: created.id };
+    setState(cfg, repo, n, cur);
+  } else {
+    await gh(["api", "-X", "PATCH", `repos/${repo}/issues/comments/${cur.progressId}`, "-f", `body=${body}`]);
+  }
+  progressPushed.set(key, { at: Date.now(), body });
+}
+
 async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number }) {
   await ensureStaging(cfg, repo).catch((e) => log("staging:error", { repo, error: String(e) }));
   await adoptAssigned(cfg, repo, cfg.label);
@@ -1872,8 +1918,10 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       // Genauen Schritt aus dem laufenden Job aufs Board bringen
       const step = readJobJson(join(jobDir(cfg, repo, issue.number), "status.json"), 10_000)?.step || undefined;
       if (status) await syncBoard(cfg, issue.url, status, step);
+      await updateProgress(cfg, repo, issue.number, true).catch((e) => log("progress:error", { repo, issue: issue.number, error: String(e).slice(0, 200) }));
       continue;
     }
+    await updateProgress(cfg, repo, issue.number, false).catch((e) => log("progress:error", { repo, issue: issue.number, error: String(e).slice(0, 200) }));
     if (!status) { await setStage(repo, issue, "new"); }
     const current = stageOf(issue)!;
     await syncBoard(cfg, issue.url, current);
@@ -2440,7 +2488,9 @@ function startWebhook(cfg: Config) {
         return new Response("invalid signature", { status: 401 });
       }
       const event = req.headers.get("x-github-event") ?? "";
-      if (WAKE_EVENTS.has(event)) { dash.dirty = true; wake(); dashKick?.(); }
+      // Der Live-Arbeitsstand ändert sich alle 30 Sekunden: das soll die Factory nicht jedes Mal aufwecken
+      const progressOnly = event === "issue_comment" && (() => { try { return String(JSON.parse(body)?.comment?.body ?? "").includes(PROGRESS_MARK); } catch { return false; } })();
+      if (WAKE_EVENTS.has(event) && !progressOnly) { dash.dirty = true; wake(); dashKick?.(); }
       if (event === "push") requestUpdate(cfg);
       return new Response("ok", { status: 202 });
     },
