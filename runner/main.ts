@@ -281,7 +281,8 @@ export function redact(text: string): string {
  *  conflictFor/conflictFixes: Stand, für den zuletzt eine Konfliktlösung gestartet wurde, und wie oft. */
 type IssueState = { lostRetries?: number; target?: string; limitResume?: boolean; unblockedFor?: string;
   approved?: boolean; conflictFor?: string; conflictFixes?: number; conflictGivenUp?: boolean;
-  /** Kommentar mit dem Live-Arbeitsstand (Id), Start des Laufs, abgeschlossen */ progressId?: number; progressStart?: number; progressDone?: boolean };
+  /** Kommentar mit dem Live-Arbeitsstand (Id), Start des Laufs, abgeschlossen */ progressId?: number; progressStart?: number; progressDone?: boolean;
+  /** Neuester Kommentar, den der Bau-Agent im Prompt gesehen hat: Spätere Kommentare von Menschen sind noch nicht berücksichtigt */ seenAt?: string };
 const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.json`);
 function getState(cfg: Config, repo: string, n: number): IssueState {
   try { return JSON.parse(readFileSync(stateFile(cfg, repo, n), "utf8")); } catch { return {}; }
@@ -390,6 +391,17 @@ export function lastFactoryMarker(issue: Issue): { status: string; phase?: Phase
   }
   return null;
 }
+
+/** Kommentare berechtigter Menschen, die nach dem letzten Bau-Lauf kamen und deshalb nicht im Prompt des Agenten standen.
+ *  Beispiel: Ergänzung, während PR oder Abnahme noch liefen. Sie liegen vor dem Review-Kommentar der Factory, zählen also nicht als „Antwort“. */
+export function missedComments(cfg: Config, issue: Issue, seenAt?: string): Comment[] {
+  if (!seenAt) return [];
+  const seen = Date.parse(seenAt);
+  return issue.comments.filter((c) => !c.body.includes(MARK) && !c.body.includes(PROGRESS_MARK) && Date.parse(c.createdAt) > seen && isTrusted(cfg, loginOf(c)));
+}
+/** Neuester Kommentar im Verlauf (für seenAt). */
+export const newestCommentAt = (issue: Issue): string | undefined =>
+  issue.comments.map((c) => c.createdAt).filter(Boolean).sort().at(-1);
 
 /** Wie oft die Abnahme seit der letzten Freigabe bzw. dem letzten Review zurückgegeben hat. */
 export function reworksSinceApproval(issue: Issue): number {
@@ -628,6 +640,8 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra, target));
   const st = getState(cfg, repo, issue.number);
   if (st.limitResume) setState(cfg, repo, issue.number, { ...st, limitResume: false });
+  // Vermerken, bis zu welchem Kommentar der Bau-Agent alles gesehen hat (spätere Ergänzungen holt das Review nach)
+  if (phase === "build" && !target) setState(cfg, repo, issue.number, { ...getState(cfg, repo, issue.number), seenAt: newestCommentAt(issue) ?? new Date().toISOString() });
 
   if ((phase === "check" || phase === "spec") && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}claimed`))) {
     await comment(repo, issue.number, "claimed",
@@ -1956,9 +1970,11 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     else if (current === "review") {
       const pr = await findPr(repo, issue.number, "open");
       if (pr) {
-        const humans = humanCommentsSinceFactory(cfg, issue);
-        const last = humans[humans.length - 1];
         const st = getState(cfg, repo, issue.number);
+        // Auch Kommentare, die vor dem Review-Kommentar kamen (während Bau oder Abnahme), aber nicht im Prompt standen
+        const humans = [...new Map([...humanCommentsSinceFactory(cfg, issue), ...missedComments(cfg, issue, st.seenAt)].map((c) => [c.url ?? c.createdAt, c])).values()]
+          .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+        const last = humans[humans.length - 1];
         if (last && isApproval(answerText(last))) {
           if (!st.approved) { setState(cfg, repo, issue.number, { ...st, approved: true }); log("review:approved", { repo, issue: issue.number, by: loginOf(last) }); }
         } else if (last) {
@@ -1975,6 +1991,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (!phase) continue;
     // Sofort sichtbar machen, dass das Issue bzw. die Antwort angekommen ist (auch wenn gerade kein Platz frei ist)
     if (mode === "new" || answered) await acknowledge(cfg, repo, issue);
+    else if (mode === "change-request") await acknowledge(cfg, repo, issue, missedComments(cfg, issue, getState(cfg, repo, issue.number).seenAt).concat(humanCommentsSinceFactory(cfg, issue)));
     // Vor dem Bau: Steht in der Spec unter „Abhängigkeiten“ ein Feature, das noch nicht gemergt ist, wird gewartet
     if (phase === "build" && current === "approved") {
       const open = await openDependencies(cfg, repo, issue);
@@ -2503,8 +2520,8 @@ function startWebhook(cfg: Config) {
 // dass es angekommen ist, auch wenn die eigentliche Antwort des Agenten noch etwas dauert.
 
 const acknowledged = new Set<string>();
-async function acknowledge(cfg: Config, repo: string, issue: Issue) {
-  const humans = humanCommentsSinceFactory(cfg, issue);
+async function acknowledge(cfg: Config, repo: string, issue: Issue, humansIn?: Comment[]) {
+  const humans = humansIn ?? humanCommentsSinceFactory(cfg, issue);
   const last = humans[humans.length - 1];
   const id = last?.url?.match(/#issuecomment-(\d+)/)?.[1];
   const key = id ? `${repo}#c${id}` : `${repo}#${issue.number}`;
