@@ -172,3 +172,14 @@ test("Mehrere Apps: Canvas wechselt zwischen freigeschalteten Vorschauen", async
   await gateway(req("/", { cookie: c }));
   assert.equal(seen.at(-1), 5002);
 });
+
+test("Neuer Code für dieselbe App ersetzt den alten, bis zu 10 Apps", async () => {
+  let state: ShareState = emptyState();
+  const gateway = createGateway({ get: () => state, set: (s) => { state = s; }, port: async () => 5001, now: () => NOW, fetch: (async () => new Response("ok")) as any });
+  const mk = (repo: string, issue: number) => { const r = createShare(state, { repo, issue, hours: 24, now: NOW }); state = r.state; return r.token; };
+  let c = cookieFrom(await gateway(req(`/s/${mk("o/a", 1)}`)));
+  c = cookieFrom(await gateway(req(`/s/${mk("o/a", 1)}`, { cookie: c })));
+  assert.equal(c.split(",").length, 1, "gleiche App belegt nur einen Platz");
+  for (let i = 2; i <= 12; i++) c = cookieFrom(await gateway(req(`/s/${mk("o/a", i)}`, { cookie: c })));
+  assert.equal(c.split(",").length, 10, "höchstens 10");
+});

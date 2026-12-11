@@ -32,7 +32,7 @@ Danach erscheint im Dashboard der Abschnitt **Öffentliche Freigaben** und bei j
 
 ## Mehrere Apps im selben Browser
 
-Jede Freigabe hat einen eigenen Code. Öffnest du im selben Browser einen zweiten Link (oder gibst den Code ein), wird diese App aktiv, die erste bleibt freigeschaltet. Auf `/_share` (Lesezeichen setzen) siehst du alle freigeschalteten Vorschauen, wechselst per Knopf zwischen ihnen und kannst einen weiteren Code hinzufügen. Es sind bis zu 5 Apps pro Browser möglich.
+Jede Freigabe hat einen eigenen Code. Öffnest du im selben Browser einen zweiten Link (oder gibst den Code ein), wird diese App aktiv, die erste bleibt freigeschaltet. Auf `/_share` (Lesezeichen setzen) siehst du alle freigeschalteten Vorschauen, wechselst per Knopf zwischen ihnen und kannst einen weiteren Code hinzufügen. Es sind bis zu 10 Apps pro Browser möglich. Ein neuer Code für dieselbe Vorschau (gleiches Repo, gleiche PR-Nummer) ersetzt den alten.
 
 Alle Apps liegen unter derselben Adresse. Ihre eigenen Cookies (z. B. Login) teilen sich deshalb den Browser. Nach dem Wechsel kann ein neuer Login nötig sein.
 

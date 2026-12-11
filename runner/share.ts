@@ -94,8 +94,8 @@ const lockedPage = () => html(`<h1 style="font-size:20px">Gesperrt</h1><p class=
 const cookieOf = (req: Request, name: string) =>
   (req.headers.get("cookie") ?? "").split(/;\s*/).map((c) => c.split("=")).find(([k]) => k === name)?.slice(1).join("=") ?? "";
 
-/** Im Cookie stehen alle in diesem Browser freigeschalteten Codes, der aktive zuerst (höchstens 5). */
-const MAX_CODES = 5;
+/** Im Cookie stehen alle in diesem Browser freigeschalteten Codes, der aktive zuerst (höchstens 10). */
+const MAX_CODES = 10;
 const setCookie = (tokens: string[], maxExpiry: number, now: number) =>
   `${COOKIE}=${tokens.slice(0, MAX_CODES).join(",")}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.max(60, Math.floor((maxExpiry - now) / 1000))}`;
 const tokensOf = (req: Request) => cookieOf(req, COOKIE).split(",").map((t) => decodeURIComponent(t)).filter((t) => /^[A-Za-z0-9]{8,200}$/.test(t)).slice(0, MAX_CODES);
@@ -132,7 +132,8 @@ export function createGateway(deps: GatewayDeps) {
     const state = prune(deps.get(), nowOf());
     const share = findShare(state, token, nowOf());
     if (!share) return fail();
-    const others = unlocked(req, state).filter((o) => o.share.id !== share.id);
+    // Derselbe Code-Platz pro App: ein neuerer Code für dieselbe Vorschau ersetzt den alten
+    const others = unlocked(req, state).filter((o) => o.share.id !== share.id && !(o.share.repo === share.repo && o.share.issue === share.issue));
     return withCookie([{ token, share }, ...others], to);
   }
   const canvasPage = (list: { token: string; share: Share }[], error?: string) => html(
