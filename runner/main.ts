@@ -1572,6 +1572,17 @@ export function featureIdOf(issue: { title: string; body?: string; comments?: Co
 }
 
 /** Nach dem Merge: Status in der Feature-Karte auf „Merged“ und die Funktionen-Liste in der README aktualisieren. */
+/** Issue nach dem Merge schließen. GitHub tut das nur beim Merge in den Standard-Branch („Closes #…“), nicht in den Sammel-Branch. */
+const closeCheckedDone = new Set<string>();
+async function closeMergedIssue(repo: string, issue: { number: number }) {
+  const staging = stagingOf(repo);
+  const note = staging
+    ? `<!-- software-factory:done:merge -->\n✅ In \`${staging}\` gemergt. Mit dem nächsten Release (Sammel-PR \`${staging}\` → main) kommt es nach main.`
+    : `<!-- software-factory:done:merge -->\n✅ Gemergt.`;
+  await gh(["issue", "close", String(issue.number), "-R", repo, "--reason", "completed", "--comment", note]);
+  log("issue:closed", { repo, issue: issue.number });
+}
+
 async function markMerged(repo: string, issue: Issue, cfg?: Config) {
   let pr: { title?: string; headRefName?: string } | undefined;
   try { pr = JSON.parse(await gh(["pr", "list", "-R", repo, "--head", `factory/${issue.number}`, "--state", "merged", "--json", "title,headRefName"]))[0]; } catch {}
@@ -1886,6 +1897,16 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     await ensureTitleId(cfg, repo, issue).catch((e) => log("title:error", { repo, issue: issue.number, error: String(e) }));
   }
 
+  // Fertige Issues, die noch offen sind (z. B. weil in den Sammel-Branch gemergt wurde): schließen, sobald der PR gemergt ist
+  for (const issue of issues.filter((i) => stageOf(i) === "done")) {
+    const key = `${repo}#${issue.number}`;
+    if (closeCheckedDone.has(key)) continue;
+    closeCheckedDone.add(key);
+    if (await findPr(repo, issue.number, "merged").catch(() => undefined)) {
+      await closeMergedIssue(repo, issue).catch((e) => { closeCheckedDone.delete(key); log("issue:close-error", { repo, issue: issue.number, error: String(e).slice(0, 200) }); });
+    }
+  }
+
   // Review abgeschlossen: PR gemergt → Fertig
   const closed: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", "factory:review", "--state", "closed",
     "--json", "number,title,body,url,labels,comments", "--limit", "20"]));
@@ -1895,6 +1916,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       mergedNow = true;
       await setStage(repo, issue, "done");
       await markMerged(repo, issue, cfg);
+      if (!closed.some((c) => c.number === issue.number)) await closeMergedIssue(repo, issue).catch((e) => log("issue:close-error", { repo, issue: issue.number, error: String(e).slice(0, 200) }));
       await syncBoard(cfg, issue.url, "done");
       rmSync(jobDir(cfg, repo, issue.number), { recursive: true, force: true });
       rmSync(scenarioDir(cfg, repo, issue.number), { recursive: true, force: true });
