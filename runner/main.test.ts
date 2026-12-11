@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
 import {
-  answerText, appRepoName, buildPrompt, thumbsMeaning, discardedFeatures, plannedAppName, composeProblems, isApproval, readmeWithPreview, previewReady, mergedFeatures, readmeWithFeatures, setIndexStatus, isBugReport, needsSpec, verifySignature, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, lastFactoryMarker, readJobFile, redact,
+  answerText, appRepoName, buildPrompt, thumbsMeaning, discardedFeatures, plannedAppName, composeProblems, isApproval, readmeWithPreview, previewReady, mergedFeatures, readmeWithFeatures, setIndexStatus, isBugReport, needsSpec, verifySignature, specDependencies, specPathOf, limitReset, needsOf, caddyConfig, effectiveRepos, humanCommentsSinceFactory, missedComments, newestCommentAt, lastFactoryMarker, readJobFile, redact,
   requestedAppName, reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
@@ -908,4 +908,25 @@ test("Live-Arbeitsstand zählt nicht als Antwort und nicht als Factory-Stand", (
   assert.deepEqual(lastFactoryMarker(i), { status: "question", phase: "build" });
   const p = buildPrompt(cfg(), "o/r", issue([c("alex", "<!-- software-factory-progress -->\nGEHEIMER-ARBEITSSTAND")]) as any, "build", "new");
   assert.ok(!String(p).includes("GEHEIMER-ARBEITSSTAND"), "nicht im Prompt des Agenten");
+});
+
+test("Kommentar während Bau/Abnahme (vor dem Review-Kommentar) wird nachgeholt", () => {
+  const at = (login: string, body: string, createdAt: string) => ({ author: { login }, body, createdAt }) as any;
+  const i = issue([
+    at("alex", "<!-- software-factory:approved:check -->\nok", "2026-12-11T10:00:00Z"),
+    at("alex", "<!-- software-factory:built:build -->\nPR erstellt", "2026-12-11T10:30:00Z"),
+    at("alex", "Bitte auch Tel-Zeiten doppelt ablegen", "2026-12-11T10:40:00Z"),              // Ergänzung während der Abnahme
+    at("alex", "<!-- software-factory:review:accept -->\nAbnahme bestanden", "2026-12-11T10:50:00Z"),
+  ]);
+  // Bau-Agent hat den Verlauf bis zur Freigabe gesehen
+  assert.equal(newestCommentAt(i), "2026-12-11T10:50:00Z");
+  assert.equal(humanCommentsSinceFactory(cfg(), i).length, 0, "bisher: nach dem Review-Kommentar steht nichts");
+  const missed = missedComments(cfg({ allowedUsers: ["alex"] }), i, "2026-12-11T10:00:00Z");
+  assert.deepEqual(missed.map((c) => c.body), ["Bitte auch Tel-Zeiten doppelt ablegen"]);
+  // schon im Prompt gesehen: nicht doppelt
+  assert.equal(missedComments(cfg(), i, "2026-12-11T10:45:00Z").length, 0);
+  // Unbekannter Stand (alte Issues) und Kommentare Fremder zählen nicht
+  assert.equal(missedComments(cfg(), i, undefined).length, 0);
+  const fremd = issue([at("fremd", "mach X", "2026-12-11T11:00:00Z")]);
+  assert.equal(missedComments(cfg(), fremd, "2026-12-11T10:00:00Z").length, 0);
 });
