@@ -624,7 +624,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   const dir = jobDir(cfg, repo, issue.number);
   mkdirSync(dir, { recursive: true });
   chownSync(dir, CONTAINER_UID, CONTAINER_UID);
-  for (const f of ["status.json", "verify.json", "verify.md"]) rmSync(join(dir, f), { force: true });
+  for (const f of ["status.json", "verify.json", "verify.md", "claude.jsonl", "claude.err"]) rmSync(join(dir, f), { force: true }); // auch das Protokoll des Vorlaufs: sonst zeigt der Live-Arbeitsstand dessen Schritte
   writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra, target));
   const st = getState(cfg, repo, issue.number);
   if (st.limitResume) setState(cfg, repo, issue.number, { ...st, limitResume: false });
