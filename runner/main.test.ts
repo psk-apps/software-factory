@@ -842,3 +842,21 @@ test("Sammel-PR: Titel und Liste aus den gemergten PRs", async () => {
   assert.equal(releaseText([{ number: 2, title: "a" }, { number: 3, title: "b" }]).title, "Release: 2 Änderungen");
   assert.ok(releaseText([]).body.includes("Keine einzelnen PRs"));
 });
+
+test("Dashboard: öffentliche Freigabe nur bei eingeschalteter Option, Sperre sichtbar", async () => {
+  const { renderDashboard, renderSharePage } = await import("./dashboard.ts");
+  const prev = { repo: "o/r", kind: "pr" as const, issue: 3, link: "http://h:4001", sha: "abc", ready: true, shareIssue: 3 };
+  const base = { updatedAt: "x", token: "T", previews: [prev], repos: [] };
+  const off = renderDashboard(base);
+  assert.ok(!off.includes("Öffentlich teilen") && !off.includes("Öffentliche Freigaben"));
+  const share = { url: "https://x.ts.net:8443", locked: false, failures: 0, max: 3, active: [{ id: "a1", repo: "o/r", what: "r · PR #3", expires: "11.12.26, 23:00", link: "" }] };
+  const on = renderDashboard({ ...base, share });
+  assert.ok(on.includes('action="/share/create"') && on.includes("Öffentlich teilen"));
+  assert.ok(on.includes('action="/share/revoke"') && on.includes("r · PR #3"));
+  const locked = renderDashboard({ ...base, share: { ...share, locked: true, failures: 3, active: [] } });
+  assert.ok(locked.includes("Gesperrt") && locked.includes("neue Freigabe"));
+  const notReady = renderDashboard({ ...base, previews: [{ ...prev, ready: false }], share });
+  assert.ok(!notReady.includes('action="/share/create"'), "nur für laufende Vorschauen");
+  const page = renderSharePage({ repo: "o/r", what: "PR #3", link: "https://x/s/ABC", token: "ABC", expires: "bald", back: "/" });
+  assert.ok(page.includes('value="https://x/s/ABC"') && page.includes("Nur jetzt sichtbar"));
+});
