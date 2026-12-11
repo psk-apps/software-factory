@@ -848,10 +848,10 @@ test("Dashboard: öffentliche Freigabe nur bei eingeschalteter Option, Sperre si
   const prev = { repo: "o/r", kind: "pr" as const, issue: 3, link: "http://h:4001", sha: "abc", ready: true, shareIssue: 3 };
   const base = { updatedAt: "x", token: "T", previews: [prev], repos: [] };
   const off = renderDashboard(base);
-  assert.ok(!off.includes("Öffentlich teilen") && !off.includes("Öffentliche Freigaben"));
+  assert.ok(!off.includes("🔗 Teilen") && !off.includes("Öffentliche Freigaben"));
   const share = { url: "https://x.ts.net:8443", locked: false, failures: 0, max: 3, active: [{ id: "a1", repo: "o/r", what: "r · PR #3", expires: "11.12.26, 23:00", link: "" }] };
   const on = renderDashboard({ ...base, share });
-  assert.ok(on.includes('action="/share/create"') && on.includes("Öffentlich teilen"));
+  assert.ok(on.includes('action="/share/create"') && on.includes("🔗 Teilen"));
   assert.ok(on.includes('action="/share/revoke"') && on.includes("r · PR #3"));
   const locked = renderDashboard({ ...base, share: { ...share, locked: true, failures: 3, active: [] } });
   assert.ok(locked.includes("Gesperrt") && locked.includes("neue Freigabe"));
@@ -861,45 +861,40 @@ test("Dashboard: öffentliche Freigabe nur bei eingeschalteter Option, Sperre si
   assert.ok(page.includes('value="https://x/s/ABC"') && page.includes("Nur jetzt sichtbar"));
 });
 
-test("Dashboard: Starten und teilen nur bei Start bei Bedarf und ohne laufende Vorschau", async () => {
-  const { renderDashboard } = await import("./dashboard.ts");
-  const share = { url: "u", locked: false, failures: 0, max: 3, active: [] };
-  const repo = (extra = {}) => ({ repo: "o/app", url: "u", mainMode: "on-demand" as const, prs: [], issues: [], ...extra });
-  const page = (r: any, s: any = null) => renderDashboard({ updatedAt: "x", token: "T", previews: [], repos: [r], share: s ?? undefined } as any);
-  assert.ok(page(repo(), share).includes('name="start" value="1"') && page(repo(), share).includes("Starten und öffentlich teilen"));
-  assert.ok(!page(repo()).includes("Starten und öffentlich teilen"), "ohne share-Config nicht");
-  assert.ok(!page(repo({ mainLink: "http://h:4101" }), share).includes("Starten und öffentlich teilen"), "läuft schon");
-  assert.ok(!page(repo({ previewIssue: { number: 5, title: "t", url: "u" } }), share).includes("Starten und öffentlich teilen"), "startet schon");
-  assert.ok(!page(repo({ mainMode: "off" }), share).includes("Starten und öffentlich teilen"));
+test("Vorschau-Schlüssel", async () => {
+  const { previewKey, PROD } = await import("./main.ts");
+  assert.deepEqual([previewKey(0), previewKey(PROD), previewKey(17)], ["main", "prod", "17"]);
 });
 
-test("Dashboard: Beschriftung folgt dem Sammel-Branch", async () => {
-  const { renderDashboard } = await import("./dashboard.ts");
-  const repo = (branch?: string) => ({ repo: "o/app", url: "u", mainMode: "on-demand" as const, branch, prs: [], issues: [] });
-  const base = { updatedAt: "x", token: "T", previews: [] };
-  assert.ok(renderDashboard({ ...base, repos: [repo("test")] }).includes("Vorschau von test starten"));
-  assert.ok(renderDashboard({ ...base, repos: [repo()] }).includes("Vorschau von main starten"));
-  const card = renderDashboard({ ...base, repos: [], previews: [{ repo: "o/app", kind: "main" as const, branch: "test", issue: 0, link: "http://h:4101", sha: "abc", ready: true }] });
-  assert.ok(card.includes('t-kind">test<'));
-});
-
-test("Dashboard: mit Sammel-Branch zusätzlich eigene main-Vorschau", async () => {
+test("Dashboard: eine Zeile je Umgebung (test und main), Teilen aufklappbar", async () => {
   const { renderDashboard } = await import("./dashboard.ts");
   const share = { url: "u", locked: false, failures: 0, max: 3, active: [] };
   const repo = (extra = {}) => ({ repo: "o/app", url: "u", mainMode: "on-demand" as const, branch: "test", prs: [], issues: [], ...extra });
   const page = (r: any, s: any = share) => renderDashboard({ updatedAt: "x", token: "T", previews: [], repos: [r], share: s } as any);
+  const rows = (h: string) => (h.match(/class="env-row"/g) ?? []).length;
   const h = page(repo());
-  assert.ok(h.includes("Vorschau von test starten") && h.includes("Vorschau von main starten"));
-  assert.ok(h.includes('name="prod" value="1"') && h.includes('name="issue" value="-1"'), "main per Knopf und zum Teilen");
-  assert.ok(h.includes('name="issue" value="0"'), "test bleibt teilbar");
-  assert.ok(page(repo({ prodLink: "http://h:4102" })).includes("main öffnen ↗"));
-  assert.ok(page(repo({ prodIssue: { number: 6, title: "t", url: "u" } })).includes("main startet …"));
-  assert.ok(!page(repo({ branch: undefined })).includes('name="prod"'), "ohne Sammel-Branch keine zweite Vorschau");
-  const card = renderDashboard({ updatedAt: "x", token: "T", repos: [], share, previews: [{ repo: "o/app", kind: "main", prod: true, branch: "main", issue: 6, link: "http://h:4102", sha: "abc", ready: true, shareIssue: -1 }] } as any);
-  assert.ok(card.includes('t-kind">main<') && card.includes('name="issue" value="-1"'));
+  assert.equal(rows(h), 2, "test und main");
+  assert.ok(h.includes('env-name">test<') && h.includes('env-name">main<'));
+  assert.equal((h.match(/○ aus/g) ?? []).length, 2);
+  assert.ok(h.includes('name="prod" value="1"') && h.includes('name="issue" value="-1"') && h.includes('name="issue" value="0"'));
+  assert.equal((h.match(/name="start" value="1"/g) ?? []).length, 2, "Teilen startet aus dem Stillstand");
+  assert.ok(!h.includes("Starten und öffentlich teilen") && h.includes("🔗 Teilen") && h.includes("Link erzeugen"));
+  // läuft / startet
+  const run = page(repo({ mainLink: "http://h:4101", prodIssue: { number: 6, title: "t", url: "u" } }));
+  assert.ok(run.includes("● läuft") && run.includes('href="http://h:4101/"') && run.includes("startet …"));
+  assert.ok(!run.includes('name="issue" value="0"><input type="hidden" name="start"'), "läuft: Teilen ohne Start");
+  // ohne Sammel-Branch nur eine Zeile, ohne Freigabe-Config kein Teilen, ohne Vorschau gar keine Zeile
+  assert.equal(rows(page(repo({ branch: undefined }))), 1);
+  assert.ok(!page(repo(), null).includes("🔗 Teilen"));
+  assert.equal(rows(page(repo({ mainMode: "off" }))), 0);
+  // Stoppen nur bei Start bei Bedarf und vorhandenem Issue
+  assert.ok(page(repo({ mainLink: "http://h", previewIssue: { number: 5, title: "t", url: "u" } })).includes('action="/preview/stop"'));
+  assert.ok(!page(repo({ mainMode: "always", mainLink: "http://h" })).includes('action="/preview/stop"'));
 });
 
-test("Vorschau-Schlüssel", async () => {
-  const { previewKey, PROD } = await import("./main.ts");
-  assert.deepEqual([previewKey(0), previewKey(PROD), previewKey(17)], ["main", "prod", "17"]);
+test("Dashboard: Vorschau-Karte teilt über aufklappbares Teilen", async () => {
+  const { renderDashboard } = await import("./dashboard.ts");
+  const share = { url: "u", locked: false, failures: 0, max: 3, active: [] };
+  const card = renderDashboard({ updatedAt: "x", token: "T", repos: [], share, previews: [{ repo: "o/app", kind: "main", prod: true, branch: "main", issue: 6, link: "http://h:4102", sha: "abc", ready: true, shareIssue: -1 }] } as any);
+  assert.ok(card.includes('t-kind">main<') && card.includes('name="issue" value="-1"') && !card.includes('name="start"'));
 });

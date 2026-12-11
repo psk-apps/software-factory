@@ -97,7 +97,7 @@ function shareSection(d: DashData): string {
     : sh.failures ? `<p class="hint">${sh.failures} von ${sh.max} Fehlversuchen seit der letzten Freigabe.</p>` : "";
   const list = sh.active.length
     ? `<ul class="items">${sh.active.map((x) => `<li><span class="title"><b>${esc(x.what)}</b><br><span class="muted">bis ${esc(x.expires)}</span></span>${form("/share/revoke", d.token, { id: x.id }, "Widerrufen", "danger")}</li>`).join("")}</ul>`
-    : `<p class="muted empty">Keine öffentliche Freigabe aktiv. Bei einer laufenden Vorschau auf „Öffentlich teilen“ tippen.</p>`;
+    : `<p class="muted empty">Keine öffentliche Freigabe aktiv. Bei einer Vorschau auf „Teilen“ tippen.</p>`;
   return `<h2>Öffentliche Freigaben <span class="n">${sh.active.length}</span></h2><section class="card">${lock}${list}</section>`;
 }
 const short = (repo: string) => repo.split("/")[1] ?? repo;
@@ -105,6 +105,12 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
 /** Issues, bei denen du dran bist: Rückfrage beantworten, Review freigeben, Fehler ansehen. */
 const NEEDS_YOU = new Set(["question", "review", "failed"]);
 const BUSY = new Set(["checking", "working", "accepting", "approved"]);
+
+/** Aufklappbares „Teilen“: Gültigkeit wählen, Link erzeugen. Läuft die Vorschau noch nicht, startet sie dabei. */
+const shareDetails = (token: string, repo: string, issue: number, start: boolean) => `<details class="share"><summary class="btn secondary">🔗 Teilen</summary>
+  <form method="post" action="/share/create" class="row"><input type="hidden" name="token" value="${esc(token)}"><input type="hidden" name="repo" value="${esc(repo)}"><input type="hidden" name="issue" value="${issue}">${start ? '<input type="hidden" name="start" value="1">' : ""}
+  <select name="hours" aria-label="Gültig für"><option value="1">1 Stunde</option><option value="8">8 Stunden</option><option value="24" selected>24 Stunden</option><option value="168">7 Tage</option></select>
+  <button>Link erzeugen</button></form></details>`;
 
 function itemList(items: DashItem[], empty: string): string {
   if (!items.length) return `<p class="muted empty">${esc(empty)}</p>`;
@@ -208,7 +214,20 @@ const pageHead = (title: string) => `<!DOCTYPE html>
   .hint { font-size: 13px; color: var(--muted); margin: 0 0 8px; } .warn { color: var(--warn); }
   .stack > * + * { margin-top: 10px; }
   select { min-height: 40px; padding: 8px 10px; font: inherit; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--fg); }
-  .share-form { margin-top: 10px; }
+  .envs { margin-top: 8px; }
+  .env-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .env-row:first-child { border-top: 0; }
+  .env-name { font-weight: 700; min-width: 44px; }
+  .env-state { color: var(--muted); font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
+  .env-state.on { color: var(--ok, #3fb950); }
+  .env-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; }
+  .env-actions form { margin: 0; }
+  .env-actions .btn, .env-actions button { min-height: 36px; padding: 6px 12px; font-size: 14px; }
+  details.share { margin: 0; border: 0; padding: 0; }
+  details.share summary::before { display: none; }
+  details.share summary { cursor: pointer; }
+  details.share[open] { flex-basis: 100%; }
+  details.share form { margin-top: 8px; }
   .rand { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
   .rand .len { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-weight: 400; font-size: 14px; color: var(--muted); }
   .rand input[type=number] { width: 72px; padding: 8px; font: inherit; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--fg); }
@@ -250,10 +269,7 @@ export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): 
             : `<span class="waiting"><span class="spin"></span>startet …</span>`}
           ${p.stoppable && p.issueUrl ? form("/preview/stop", d.token, { repo: p.repo, issue: String(p.issue) }, "Stoppen", "danger") : ""}
         </div>
-        ${d.share && (p.ready || p.kind === "main") && p.shareIssue !== undefined ? `<form method="post" action="/share/create" class="row share-form">
-          <input type="hidden" name="token" value="${esc(d.token)}"><input type="hidden" name="repo" value="${esc(p.repo)}"><input type="hidden" name="issue" value="${p.shareIssue}">
-          <select name="hours" aria-label="Gültig für"><option value="1">1 Stunde</option><option value="8">8 Stunden</option><option value="24" selected>24 Stunden</option><option value="168">7 Tage</option></select>
-          <button class="secondary">🔗 Öffentlich teilen</button></form>` : ""}
+        ${d.share && (p.ready || p.kind === "main") && p.shareIssue !== undefined ? `<div class="row">${shareDetails(d.token, p.repo, p.shareIssue, false)}</div>` : ""}
         <div class="row sub">
           <code>${esc(p.link.replace(/^https?:\/\//, ""))}</code> · <code>${esc(p.sha.slice(0, 7))}</code>
           ${p.prUrl ? ` · ${a(p.prUrl, "PR")}` : ""}${p.issueUrl ? ` · ${a(p.issueUrl, "Issue")}` : ""}
@@ -262,24 +278,22 @@ export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): 
     : `<p class="muted empty">Keine Vorschau läuft. Vorschauen starten automatisch für Pull Requests der Factory${d.repos.some((r) => r.mainMode === "on-demand") ? " oder per Knopf beim Repo" : ""}.</p>`;
 
   const repos = d.repos.map((r) => {
+    // Eine Zeile je Umgebung: Name, Status, Aktionen. Mit Sammel-Branch „test“ und „main“, sonst nur „main“.
+    const envRow = (label: string, link: string | undefined, building: boolean, canStart: boolean, startFields: Record<string, string>, stopIssue: number | undefined, shareIssue: number) => {
+      const state = link ? `<span class="env-state on">● läuft</span>` : building ? `<span class="env-state starting"><span class="spin"></span>startet …</span>` : `<span class="env-state">○ aus</span>`;
+      const actions = [
+        link ? `<a href="${esc(link + "/")}" target="_blank" rel="noopener" class="btn secondary">Öffnen ↗</a>` : "",
+        !link && !building && canStart ? form("/preview/start", d.token, { repo: r.repo, ...startFields }, "Starten", "secondary") : "",
+        stopIssue ? form("/preview/stop", d.token, { repo: r.repo, issue: String(stopIssue) }, "Stoppen", "danger") : "",
+        d.share && (link || building || canStart) ? shareDetails(d.token, r.repo, shareIssue, !link && !building) : "",
+      ].join("");
+      return `<div class="env-row"><span class="env-name">${esc(label)}</span>${state}<span class="env-actions">${actions}</span></div>`;
+    };
+    const onDemand = r.mainMode === "on-demand";
     let main = "";
-    if (r.mainLink) main = `<a href="${esc(r.mainLink + "/")}" target="_blank" rel="noopener" class="btn secondary">${esc(r.branch ?? "main")} öffnen ↗</a>`;
-    else if (r.previewIssue) main = `<span class="waiting"><span class="spin"></span>${esc(r.branch ?? "main")} startet …</span>`;
-    else if (r.mainMode === "on-demand") main = form("/preview/start", d.token, { repo: r.repo }, `Vorschau von ${r.branch ?? "main"} starten`, "secondary");
-    // Vorschau starten und gleich öffentlich teilen: der Link steht sofort, die Seite zeigt „startet gerade“, bis die Vorschau läuft
-    const shareStart = (issue: number) => `<form method="post" action="/share/create" class="row share-form">
-      <input type="hidden" name="token" value="${esc(d.token)}"><input type="hidden" name="repo" value="${esc(r.repo)}"><input type="hidden" name="issue" value="${issue}"><input type="hidden" name="start" value="1">
-      <select name="hours" aria-label="Gültig für"><option value="1">1 Stunde</option><option value="8">8 Stunden</option><option value="24" selected>24 Stunden</option><option value="168">7 Tage</option></select>
-      <button class="secondary">🔗 Starten und öffentlich teilen</button></form>`;
-    if (d.share && !r.mainLink && !r.previewIssue && r.mainMode === "on-demand") main += shareStart(0);
-    // Mit Sammel-Branch gibt es zusätzlich die Vorschau von main (Produktiv)
-    if (r.branch && r.mainMode !== "off") {
-      if (r.prodLink) main += `<a href="${esc(r.prodLink + "/")}" target="_blank" rel="noopener" class="btn secondary">main öffnen ↗</a>`;
-      else if (r.prodIssue) main += `<span class="waiting"><span class="spin"></span>main startet …</span>`;
-      else {
-        main += form("/preview/start", d.token, { repo: r.repo, prod: "1" }, "Vorschau von main starten", "secondary");
-        if (d.share && r.mainMode !== "always") main += shareStart(-1);
-      }
+    if (r.mainMode !== "off") {
+      main = envRow(r.branch ?? "main", r.mainLink, !!r.previewIssue || (r.mainMode === "always" && !r.mainLink), onDemand, {}, onDemand ? r.previewIssue?.number : undefined, 0);
+      if (r.branch) main += envRow("main", r.prodLink, !!r.prodIssue, true, { prod: "1" }, r.prodIssue?.number, -1);
     }
     const envHref = `/env?repo=${encodeURIComponent(r.repo)}`;
     const env = r.env
@@ -288,7 +302,8 @@ export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): 
     const attention = r.issues.filter((i) => NEEDS_YOU.has(i.stage ?? "")).length;
     return `<section class="card">
       <div class="card-head"><h3>${a(r.url, short(r.repo))}</h3>${attention ? `<span class="tag t-question">${count(attention, "wartet", "warten")} auf dich</span>` : ""}</div>
-      <div class="row">${main}${env}</div>
+      <div class="envs">${main}</div>
+      <div class="row">${env}</div>
       <details${r.prs.length && r.prs.length <= 3 ? " open" : ""}><summary>Pull Requests<span class="n">${r.prs.length}</span></summary>${itemList(r.prs, "Keine offenen Pull Requests")}</details>
       <details${r.issues.length && r.issues.length <= 5 ? " open" : ""}><summary>Issues<span class="n">${r.issues.length}</span></summary>${itemList(r.issues, "Keine offenen Issues")}</details>
     </section>`;
