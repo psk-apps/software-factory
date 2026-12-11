@@ -1284,6 +1284,9 @@ async function prepareApp(cfg: Config, issue: Issue): Promise<string | null> {
     await Bun.sleep(2000);
   }
   await gh(["repo", "edit", target, "--add-topic", cfg.org?.topic ?? DEFAULT_TOPIC]);
+  // Branches nach dem Merge behalten (sonst löscht GitHub den Sammel-Branch) und main schützen
+  await gh(["repo", "edit", target, "--delete-branch-on-merge=false"]).catch((e) => log("repo:edit-failed", { repo: target, error: String(e).slice(0, 200) }));
+  await protectBranch(target, await gh(["api", `repos/${target}`, "--jq", ".default_branch"]).then((b) => b.trim() || "main").catch(() => "main"));
   await ensureRepo(cfg, target);
   setState(cfg, hub.repo, issue.number, { ...state, target });
   discovered.at = 0; // beim nächsten Durchlauf neu einlesen
@@ -1433,6 +1436,16 @@ export function readmeWithFeatures(readme: string, features: { id: string; name:
   return next === readme ? null : next;
 }
 
+/** Branch vor Löschen und force-push schützen. Direkte Pushes und PR-Merges bleiben möglich (die Factory pusht Specs und die Einrichtung auf main).
+ *  Klappt nur, wenn GitHub es für das Repo erlaubt (private Repos brauchen bei GitHub Free keinen Schutz-Zugriff); Fehler werden nur protokolliert. */
+export async function protectBranch(repo: string, branch: string) {
+  await gh(["api", "-X", "PUT", `repos/${repo}/branches/${encodeURIComponent(branch)}/protection`,
+    "-F", "required_status_checks=null", "-F", "enforce_admins=false", "-F", "required_pull_request_reviews=null", "-F", "restrictions=null",
+    "-F", "allow_force_pushes=false", "-F", "allow_deletions=false"])
+    .then(() => log("branch:protected", { repo, branch }))
+    .catch((e) => log("branch:protect-failed", { repo, branch, error: String(e).slice(0, 200) }));
+}
+
 // ---------- Sammel-Branch (stagingBranch) und Sammel-PR ----------
 // Feature-PRs landen im Branch „test“. Ein Sammel-PR test → main fasst alle gemergten Stände zusammen; du mergst ihn, wenn du ausrollen willst.
 // Danach holt die Factory main zurück in test, das Sammeln beginnt von vorn.
@@ -1464,6 +1477,7 @@ async function ensureStaging(cfg: Config, repo: string): Promise<string | undefi
     const sha = (await gh(["api", `repos/${repo}/commits/${encodeURIComponent(def)}`, "--jq", ".sha"])).trim();
     await gh(["api", "-X", "POST", `repos/${repo}/git/refs`, "-f", `ref=refs/heads/${name}`, "-f", `sha=${sha}`]);
     log("staging:created", { repo, branch: name, from: def });
+    await protectBranch(repo, name);
   } else {
     // main holt der Sammel-Branch regelmäßig nach (Specs, Release-Merges), ohne Verlust
     const behind = Number((await gh(["api", `repos/${repo}/compare/${encodeURIComponent(name)}...${encodeURIComponent(def)}`, "--jq", ".ahead_by"]).catch(() => "0")).trim());
