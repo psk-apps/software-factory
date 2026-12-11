@@ -2162,7 +2162,7 @@ async function dashboardData(cfg: Config): Promise<DashData> {
     const r = dash.repos.get(p.repo);
     const link = previewLink(cfg, p.slot);
     if (p.issue === 0) {
-      return { repo: p.repo, kind: "main", issue: r?.previewIssue?.number ?? 0, link, sha: p.sha, ready: ready[i],
+      return { repo: p.repo, kind: "main", branch: stagingOf(p.repo), issue: r?.previewIssue?.number ?? 0, link, sha: p.sha, ready: ready[i],
         issueUrl: r?.previewIssue?.url, stoppable: onDemand && !!r?.previewIssue, shareIssue: 0 };
     }
     const pr = r?.prs.find((x) => x.head === `factory/${p.issue}`);
@@ -2173,7 +2173,7 @@ async function dashboardData(cfg: Config): Promise<DashData> {
   const repos: DashRepo[] = [...dash.repos.entries()].sort(([x], [y]) => x.localeCompare(y)).map(([repo, r]): DashRepo => {
     const main = items.find((p) => p.repo === repo && p.kind === "main");
     return {
-      repo, url: r.url, prs: r.prs, issues: r.issues, previewIssue: r.previewIssue,
+      repo, url: r.url, prs: r.prs, issues: r.issues, previewIssue: r.previewIssue, branch: stagingOf(repo),
       env: r.envVars?.length ? (() => {
         const have = previewEnv(cfg, repo, stored);
         const missing = r.envVars!.filter((v) => !(v.name in have)).map((v) => v.name);

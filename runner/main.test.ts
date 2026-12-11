@@ -860,3 +860,13 @@ test("Dashboard: öffentliche Freigabe nur bei eingeschalteter Option, Sperre si
   const page = renderSharePage({ repo: "o/r", what: "PR #3", link: "https://x/s/ABC", token: "ABC", expires: "bald", back: "/" });
   assert.ok(page.includes('value="https://x/s/ABC"') && page.includes("Nur jetzt sichtbar"));
 });
+
+test("Dashboard: Beschriftung folgt dem Sammel-Branch", async () => {
+  const { renderDashboard } = await import("./dashboard.ts");
+  const repo = (branch?: string) => ({ repo: "o/app", url: "u", mainMode: "on-demand" as const, branch, prs: [], issues: [] });
+  const base = { updatedAt: "x", token: "T", previews: [] };
+  assert.ok(renderDashboard({ ...base, repos: [repo("test")] }).includes("Vorschau von test starten"));
+  assert.ok(renderDashboard({ ...base, repos: [repo()] }).includes("Vorschau von main starten"));
+  const card = renderDashboard({ ...base, repos: [], previews: [{ repo: "o/app", kind: "main" as const, branch: "test", issue: 0, link: "http://h:4101", sha: "abc", ready: true }] });
+  assert.ok(card.includes('t-kind">test<'));
+});
