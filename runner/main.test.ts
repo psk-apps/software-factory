@@ -872,3 +872,13 @@ test("Dashboard: Starten und teilen nur bei Start bei Bedarf und ohne laufende V
   assert.ok(!page(repo({ previewIssue: { number: 5, title: "t", url: "u" } }), share).includes("Starten und öffentlich teilen"), "startet schon");
   assert.ok(!page(repo({ mainMode: "off" }), share).includes("Starten und öffentlich teilen"));
 });
+
+test("Dashboard: Beschriftung folgt dem Sammel-Branch", async () => {
+  const { renderDashboard } = await import("./dashboard.ts");
+  const repo = (branch?: string) => ({ repo: "o/app", url: "u", mainMode: "on-demand" as const, branch, prs: [], issues: [] });
+  const base = { updatedAt: "x", token: "T", previews: [] };
+  assert.ok(renderDashboard({ ...base, repos: [repo("test")] }).includes("Vorschau von test starten"));
+  assert.ok(renderDashboard({ ...base, repos: [repo()] }).includes("Vorschau von main starten"));
+  const card = renderDashboard({ ...base, repos: [], previews: [{ repo: "o/app", kind: "main" as const, branch: "test", issue: 0, link: "http://h:4101", sha: "abc", ready: true }] });
+  assert.ok(card.includes('t-kind">test<'));
+});

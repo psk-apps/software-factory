@@ -2,7 +2,7 @@
 // Nur Darstellung (ohne Netzwerk), damit sie sich testen lässt. Daten und Server liegen in main.ts.
 
 export type DashPreview = {
-  repo: string; kind: "main" | "pr"; issue: number; link: string; sha: string; ready: boolean;
+  repo: string; kind: "main" | "pr"; /** Branch der „main“-Vorschau (Standard: main) */ branch?: string; issue: number; link: string; sha: string; ready: boolean;
   title?: string; prUrl?: string; issueUrl?: string; stoppable?: boolean;
   /** Schlüssel für die öffentliche Freigabe: 0 = main, sonst Issue-Nummer des PRs */
   shareIssue?: number;
@@ -13,7 +13,7 @@ export type DashShare = {
 };
 export type DashItem = { number: number; title: string; url: string; stage?: string };
 export type DashRepo = {
-  repo: string; url: string; mainLink?: string; mainMode: "always" | "on-demand" | "off";
+  repo: string; url: string; /** Sammel-Branch (z. B. "test"); sonst zeigt die „main“-Vorschau main */ branch?: string; mainLink?: string; mainMode: "always" | "on-demand" | "off";
   previewIssue?: DashItem; prs: DashItem[]; issues: DashItem[];
   env?: { set: number; total: number; missing: string[] };
 };
@@ -242,7 +242,7 @@ export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): 
   const previews = d.previews.length
     ? `<div class="grid">${d.previews.map((p) => `
       <section class="card">
-        <div class="card-head"><h3>${esc(short(p.repo))}</h3><span class="tag t-kind">${p.kind === "main" ? "main" : `PR · #${p.issue}`}</span></div>
+        <div class="card-head"><h3>${esc(short(p.repo))}</h3><span class="tag t-kind">${p.kind === "main" ? esc(p.branch ?? "main") : `PR · #${p.issue}`}</span></div>
         ${p.title ? `<div class="sub">${esc(p.title)}</div>` : ""}
         <div class="row">
           ${p.ready
@@ -263,9 +263,9 @@ export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): 
 
   const repos = d.repos.map((r) => {
     let main = "";
-    if (r.mainLink) main = `<a href="${esc(r.mainLink + "/")}" target="_blank" rel="noopener" class="btn secondary">main öffnen ↗</a>`;
-    else if (r.previewIssue) main = `<span class="waiting"><span class="spin"></span>main startet …</span>`;
-    else if (r.mainMode === "on-demand") main = form("/preview/start", d.token, { repo: r.repo }, "Vorschau von main starten", "secondary");
+    if (r.mainLink) main = `<a href="${esc(r.mainLink + "/")}" target="_blank" rel="noopener" class="btn secondary">${esc(r.branch ?? "main")} öffnen ↗</a>`;
+    else if (r.previewIssue) main = `<span class="waiting"><span class="spin"></span>${esc(r.branch ?? "main")} startet …</span>`;
+    else if (r.mainMode === "on-demand") main = form("/preview/start", d.token, { repo: r.repo }, `Vorschau von ${r.branch ?? "main"} starten`, "secondary");
     // Vorschau starten und gleich öffentlich teilen: der Link steht sofort, die Seite zeigt „startet gerade“, bis die Vorschau läuft
     if (d.share && !r.mainLink && !r.previewIssue && r.mainMode === "on-demand") main += `<form method="post" action="/share/create" class="row share-form">
       <input type="hidden" name="token" value="${esc(d.token)}"><input type="hidden" name="repo" value="${esc(r.repo)}"><input type="hidden" name="issue" value="0"><input type="hidden" name="start" value="1">
