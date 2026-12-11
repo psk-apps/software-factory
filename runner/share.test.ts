@@ -183,3 +183,13 @@ test("Neuer Code für dieselbe App ersetzt den alten, bis zu 10 Apps", async () 
   for (let i = 2; i <= 12; i++) c = cookieFrom(await gateway(req(`/s/${mk("o/a", i)}`, { cookie: c })));
   assert.equal(c.split(",").length, 10, "höchstens 10");
 });
+
+test("Gateway: die App sieht den Host des Browsers (Origin-Prüfung der App)", async () => {
+  const t = setup(); const token = t.make();
+  const c = cookieFrom(await t.gateway(req(`/s/${token}`)));
+  await t.gateway(new Request("https://x.ts.net:8443/api/admin/login", { method: "POST", body: "x", headers: { cookie: c, host: "x.ts.net:8443", origin: "https://x.ts.net:8443" } }));
+  const h = t.calls.at(-1)!.init.headers as Headers;
+  assert.equal(h.get("host"), "x.ts.net:8443");
+  assert.equal(h.get("x-forwarded-host"), "x.ts.net:8443");
+  assert.equal(h.get("origin"), "https://x.ts.net:8443");
+});
