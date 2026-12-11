@@ -11,9 +11,9 @@ Mit `"stagingBranch": "test"` in `/etc/software-factory/config.json` (danach `sy
 
 ## Hinweise
 
-- **Specs** landen weiter direkt auf `main` und werden automatisch in `test` übernommen.
+- **Specs** gehen wie Features zuerst nach `test` und kommen erst mit dem Sammel-PR nach `main`. Nur die Einrichtung eines neuen Repos geht direkt auf `main`. Hast du eine Spec lokal mit `/write-spec` auf `main` gepusht, übernimmt die Factory sie automatisch in `test`.
 - **Neue Repos** (noch ohne `.factory/setup.json`) und das Steuer-Repo bleiben bei `main`.
-- **Schutz:** Neue Repos werden beim Anlegen so eingestellt, dass `main` nicht gelöscht oder per force-push überschrieben werden kann und GitHub Branches nach dem Merge behält. `test` bekommt denselben Schutz, sobald die Factory ihn anlegt. Direkte Pushes und PR-Merges bleiben möglich, weil die Factory Specs und die Einrichtung direkt auf `main` pusht. Der Bot braucht dafür Admin-Rechte auf das Repo. Klappt es nicht (z. B. private Repos ohne passenden GitHub-Tarif), steht `branch:protect-failed` im Log, und alles läuft weiter. Bestehende Repos: einmal von Hand schützen.
+- **Schutz:** Neue Repos werden beim Anlegen so eingestellt, dass `main` nicht gelöscht oder per force-push überschrieben werden kann und GitHub Branches nach dem Merge behält. `test` bekommt denselben Schutz, sobald die Factory ihn anlegt. Direkte Pushes und PR-Merges bleiben möglich, weil die Factory Specs und Features in `test` und die Einrichtung eines neuen Repos auf `main` pusht. Der Bot braucht dafür Admin-Rechte auf das Repo. Klappt es nicht (z. B. private Repos ohne passenden GitHub-Tarif), steht `branch:protect-failed` im Log, und alles läuft weiter. Bestehende Repos: einmal von Hand schützen.
 - **Branch-Löschung abschalten (bestehende Repos):** In den Repo-Einstellungen „Automatically delete head branches“ ausschalten, sonst löscht GitHub `test` beim Merge des Sammel-PRs. (Die Factory legt ihn dann zwar neu an, aber nur sauber, wenn nichts Neues dazwischen kam.)
 - **Merge-Art des Sammel-PRs:** „Create a merge commit“ ist am saubersten. Squash geht auch, `test` holt `main` danach ebenfalls zurück.
 - **Bereits offene PRs** gegen `main` bleiben dort. Neue PRs gehen nach `test`.

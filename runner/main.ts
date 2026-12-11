@@ -578,7 +578,7 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
       : phase === "plan"
         ? `Phase **Planung** (neue App): Kläre mit dem Menschen im Issue Repo-Name, Stack, Umfang und Deployment mit dem Skill \`plan-app\`. Lege nichts an. Beginne mit \`factory-report planning "..."\` und ende mit question oder planned.`
       : phase === "spec"
-        ? `Phase **Spec**: Erarbeite die Spec im Issue mit dem Skill \`spec-interview\`. Beginne mit \`factory-report specifying "..."\` und ende mit question (Rückfragen), draft (Entwurf zur Freigabe), spec-ready (Spec auf main), bug (kein Feature) oder failed.`
+        ? `Phase **Spec**: Erarbeite die Spec im Issue mit dem Skill \`spec-interview\`. Beginne mit \`factory-report specifying "..."\` und ende mit question (Rückfragen), draft (Entwurf zur Freigabe), spec-ready (Spec auf dem Standard-Branch \`$FACTORY_DEFAULT_BRANCH\`), bug (kein Feature) oder failed.`
       : phase === "init"
         ? `Phase **Einrichtung**: Richte das neue Projekt ${target ?? ""} mit dem Skill \`setup\` ein. Beginne mit \`factory-report setup "..."\` und ende mit ready, question oder failed.`
         : `Phase **Abnahme**: Du bist der unabhängige Prüfer für den PR ${prUrl ?? ""}. Ende mit accepted, rework oder (nur in der letzten Runde) unresolved.`;
@@ -648,9 +648,9 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     "run", "-d", "--name", name,
     "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`,
     ...agentLimits(cfg),
-    "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=${target || phase === "spec" ? "main" : `factory/${issue.number}`}`,
+    "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=${target ? "main" : phase === "spec" ? stagingOf(repo) ?? "main" : `factory/${issue.number}`}`, // Specs gehen wie Features in den Sammel-Branch,
     "-e", `MODEL=${cfg.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`, ...targetEnv,
-    ...(!target && phase !== "spec" && stagingOf(repo) ? ["-e", `STAGING_BRANCH=${stagingOf(repo)}`] : []), // Feature-PRs gehen in den Sammel-Branch
+    ...(!target && stagingOf(repo) ? ["-e", `STAGING_BRANCH=${stagingOf(repo)}`] : []), // Feature-PRs gehen in den Sammel-Branch
     "-e", "GH_TOKEN", "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     "-v", `${dir}:/work`, ...scenarioMount,
     target ? cfg.image : await imageFor(cfg, repo),
@@ -1938,7 +1938,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       const humans = humanCommentsSinceFactory(cfg, issue);
       const approvedDraft = phase === "spec" && marker?.status === "question" && humans.length > 0 && isApproval(answerText(humans[humans.length - 1]));
       await launch(cfg, repo, issue, phase, mode, prUrl,
-        approvedDraft ? "Der Mensch hat den letzten Spec-Entwurf freigegeben. Lege die Spec genau so an, pushe sie auf main und melde spec-ready." : undefined);
+        approvedDraft ? "Der Mensch hat den letzten Spec-Entwurf freigegeben. Lege die Spec genau so an, pushe sie auf den Standard-Branch (`$FACTORY_DEFAULT_BRANCH`) und melde spec-ready." : undefined);
     }
     slots.free--;
   }
