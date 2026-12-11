@@ -189,8 +189,9 @@ ${list.map((o, i) => `<form method="post" action="/_share/select" style="margin:
     }
     headers.set("accept-encoding", "identity"); // unkomprimiert holen: fetch entpackt sonst und Header passen nicht mehr
     headers.set("x-forwarded-proto", "https");
-    const host = req.headers.get("host");
-    if (host) headers.set("x-forwarded-host", host);
+    // Die App sieht denselben Host wie der Browser (Origin-Prüfungen, Weiterleitungen, absolute Links stimmen dann)
+    const host = req.headers.get("host") ?? url.host;
+    if (host) { headers.set("host", host); headers.set("x-forwarded-host", host); }
 
     let body: ArrayBuffer | undefined;
     if (req.method !== "GET" && req.method !== "HEAD") {
