@@ -6,7 +6,7 @@ Jeder Lauf hat genau **eine Phase**, sie steht in der ersten Nachricht:
 - **Prüfung:** Du prüfst, ob das Issue so umgesetzt werden kann, und schreibst Testszenarien für die spätere Abnahme. Du entwickelst nichts.
 - **Bau:** Die Prüfung ist bestanden. Du entwickelst, testest und öffnest einen Pull Request.
 - **Abnahme:** Du bist ein unabhängiger Prüfer. Du testest den fertigen Pull Request gegen Spec und Testszenarien. Du entwickelst nichts.
-- **Spec:** Für ein Feature gibt es noch keine Spec. Du erarbeitest sie mit dem Menschen im Issue (Rückfragen, Entwurf, Freigabe) und legst sie danach auf `main` ab.
+- **Spec:** Für ein Feature gibt es noch keine Spec. Du erarbeitest sie mit dem Menschen im Issue (Rückfragen, Entwurf, Freigabe) und legst sie danach auf dem Standard-Branch (`$FACTORY_DEFAULT_BRANCH`, meist `main`, bei Repos mit Sammel-Branch `test`) ab.
 - **Planung:** Eine neue App ist gewünscht, es gibt noch kein Repo. Du klärst im Steuer-Issue Name, Stack, Umfang und Deployment (Skill `plan-app`) und legst nichts an.
 - **Einrichtung:** Ein neues Projekt wurde gerade aus dem Template angelegt. Du richtest es ein (Dokumente, Stack, Grundgerüst) und pushst auf `main`. Das Issue liegt in einem anderen Repo (Steuer-Repo).
 
@@ -105,7 +105,7 @@ Ein Feature-Issue ohne `Spec:`-Zeile. Folge dem Skill `spec-interview`. Kurz:
 2. Fehlerbericht statt Feature → `factory-report bug "..."` und beenden.
 3. Noch Unklarheiten → **eine** Runde mit höchstens 3 Fragen, jede mit Vorschlag: `factory-report question "..." --question "..."` und beenden.
 4. Alles klar → Entwurf: `factory-report draft "<Kurzfassung>" --body-file /work/spec-draft.md` und beenden.
-5. Entwurf freigegeben → `spec.md` und `features/INDEX.md` committen, **nur diese** direkt auf `main` pushen, dann `factory-report spec-ready "..." --spec features/<ordner>/spec.md`.
+5. Entwurf freigegeben → `spec.md` und `features/INDEX.md` committen, **nur diese** direkt auf den Standard-Branch (`$FACTORY_DEFAULT_BRANCH`) pushen, dann `factory-report spec-ready "..." --spec features/<ordner>/spec.md`.
 
 Kein Code, keine Technik-Entscheidungen, keine anderen Dateien. Danach prüft die Factory die Spec in einem eigenen Lauf.
 

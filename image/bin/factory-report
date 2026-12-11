@@ -12,7 +12,7 @@
 # Phase "Spec" (Interview im Issue): factory-report specifying "<was du tust>"
 #                   factory-report question  "<was klar ist>" --question "<bis zu 3 Fragen mit Vorschlag>"
 #                   factory-report draft     "<Kurzfassung>" --body-file <spec.md>     (Entwurf zur Freigabe)
-#                   factory-report spec-ready "<Kurzfassung>" --spec features/<ordner>/spec.md   (Spec liegt auf main)
+#                   factory-report spec-ready "<Kurzfassung>" --spec features/<ordner>/spec.md   (Spec liegt auf dem Standard-Branch)
 #                   factory-report bug       "<warum es ein Fehlerbericht ist>"         (kein Feature, weiter mit Prüfung)
 # Phase "Planung" (neue App, vor dem Anlegen): factory-report planning "<was du tust>"
 #                   factory-report question "<was klar ist>" --question "<Fragen>"
