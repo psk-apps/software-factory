@@ -39,7 +39,8 @@ if [ ! -d repo/.git ]; then
 fi
 cd repo
 git fetch --quiet origin
-DEFAULT_BRANCH=$(gh repo view "$CLONE_REPO" --json defaultBranchRef --jq .defaultBranchRef.name)
+# Mit Sammel-Branch (STAGING_BRANCH) zweigen Features dort ab und gehen dort hinein
+DEFAULT_BRANCH=${STAGING_BRANCH:-$(gh repo view "$CLONE_REPO" --json defaultBranchRef --jq .defaultBranchRef.name)}
 if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
   git checkout --quiet -B "$BRANCH" "origin/$BRANCH"
   # Die Abnahme startet immer mit genau dem gepushten Stand, ohne Reste früherer Läufe
