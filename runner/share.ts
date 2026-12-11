@@ -69,6 +69,8 @@ export type GatewayDeps = {
   set(state: ShareState): void;
   /** Interner Port der Vorschau zur Freigabe, null wenn sie gerade nicht läuft */
   port(share: Share): Promise<number | null>;
+  /** Öffentlicher Host (z. B. "software-factory.tail1234.ts.net:8443"). Tailscale Funnel setzt den Host-Header nicht verlässlich auf die Adresse des Browsers. */
+  publicHost?: string;
   fetch?: typeof fetch;
   now?: () => number;
   log?: (event: string, data?: Record<string, unknown>) => void;
@@ -190,7 +192,7 @@ ${list.map((o, i) => `<form method="post" action="/_share/select" style="margin:
     headers.set("accept-encoding", "identity"); // unkomprimiert holen: fetch entpackt sonst und Header passen nicht mehr
     headers.set("x-forwarded-proto", "https");
     // Die App sieht denselben Host wie der Browser (Origin-Prüfungen, Weiterleitungen, absolute Links stimmen dann)
-    const host = req.headers.get("host") ?? url.host;
+    const host = deps.publicHost ?? req.headers.get("host") ?? url.host;
     if (host) { headers.set("host", host); headers.set("x-forwarded-host", host); }
 
     let body: ArrayBuffer | undefined;
