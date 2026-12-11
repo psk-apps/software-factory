@@ -193,3 +193,14 @@ test("Gateway: die App sieht den Host des Browsers (Origin-Prüfung der App)", a
   assert.equal(h.get("x-forwarded-host"), "x.ts.net:8443");
   assert.equal(h.get("origin"), "https://x.ts.net:8443");
 });
+
+test("Gateway: konfigurierter öffentlicher Host hat Vorrang vor dem Host-Header", async () => {
+  let state: ShareState = emptyState(); const calls: Headers[] = [];
+  const gw = createGateway({ get: () => state, set: (x) => { state = x; }, port: async () => 5001, now: () => NOW, publicHost: "pub.ts.net:8443",
+    fetch: (async (_u: string, init: RequestInit) => { calls.push(init.headers as Headers); return new Response("ok"); }) as any });
+  const m = createShare(state, { repo: "o/r", issue: 1, hours: 1, now: NOW }); state = m.state;
+  const c = cookieFrom(await gw(req(`/s/${m.token}`)));
+  await gw(new Request("https://x/api", { method: "POST", body: "x", headers: { cookie: c, host: "127.0.0.1:8790", origin: "https://pub.ts.net:8443" } }));
+  assert.equal(calls[0].get("host"), "pub.ts.net:8443");
+  assert.equal(calls[0].get("x-forwarded-host"), "pub.ts.net:8443");
+});

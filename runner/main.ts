@@ -2132,6 +2132,7 @@ function startShareGateway(cfg: Config) {
   const handle = createGateway({
     get: () => shareState(cfg),
     set: (st) => setShareState(cfg, st),
+    publicHost: new URL(cfg.share.url).host,
     port: async (share) => {
       const p = (await cachedPreviews()).find((x) => x.repo === share.repo && x.issue === share.issue && x.running);
       return p ? INTERNAL_PORT(p.slot) : null;
