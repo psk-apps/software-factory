@@ -250,7 +250,7 @@ export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): 
             : `<span class="waiting"><span class="spin"></span>startet …</span>`}
           ${p.stoppable && p.issueUrl ? form("/preview/stop", d.token, { repo: p.repo, issue: String(p.issue) }, "Stoppen", "danger") : ""}
         </div>
-        ${d.share && p.ready && p.shareIssue !== undefined ? `<form method="post" action="/share/create" class="row share-form">
+        ${d.share && (p.ready || p.kind === "main") && p.shareIssue !== undefined ? `<form method="post" action="/share/create" class="row share-form">
           <input type="hidden" name="token" value="${esc(d.token)}"><input type="hidden" name="repo" value="${esc(p.repo)}"><input type="hidden" name="issue" value="${p.shareIssue}">
           <select name="hours" aria-label="Gültig für"><option value="1">1 Stunde</option><option value="8">8 Stunden</option><option value="24" selected>24 Stunden</option><option value="168">7 Tage</option></select>
           <button class="secondary">🔗 Öffentlich teilen</button></form>` : ""}
@@ -266,6 +266,11 @@ export function renderDashboard(d: DashData, opts: { android?: boolean } = {}): 
     if (r.mainLink) main = `<a href="${esc(r.mainLink + "/")}" target="_blank" rel="noopener" class="btn secondary">${esc(r.branch ?? "main")} öffnen ↗</a>`;
     else if (r.previewIssue) main = `<span class="waiting"><span class="spin"></span>${esc(r.branch ?? "main")} startet …</span>`;
     else if (r.mainMode === "on-demand") main = form("/preview/start", d.token, { repo: r.repo }, `Vorschau von ${r.branch ?? "main"} starten`, "secondary");
+    // Vorschau starten und gleich öffentlich teilen: der Link steht sofort, die Seite zeigt „startet gerade“, bis die Vorschau läuft
+    if (d.share && !r.mainLink && !r.previewIssue && r.mainMode === "on-demand") main += `<form method="post" action="/share/create" class="row share-form">
+      <input type="hidden" name="token" value="${esc(d.token)}"><input type="hidden" name="repo" value="${esc(r.repo)}"><input type="hidden" name="issue" value="0"><input type="hidden" name="start" value="1">
+      <select name="hours" aria-label="Gültig für"><option value="1">1 Stunde</option><option value="8">8 Stunden</option><option value="24" selected>24 Stunden</option><option value="168">7 Tage</option></select>
+      <button class="secondary">🔗 Starten und öffentlich teilen</button></form>`;
     const envHref = `/env?repo=${encodeURIComponent(r.repo)}`;
     const env = r.env
       ? `<a class="env${r.env.missing.length ? " missing" : ""}" href="${envHref}" title="${esc(r.env.missing.join(", "))}">⚙ Umgebung ${r.env.set}/${r.env.total} gesetzt</a>`

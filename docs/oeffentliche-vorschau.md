@@ -30,6 +30,8 @@ journalctl -u software-factory -n 5 --no-pager | grep share   # → share:listen
 
 Danach erscheint im Dashboard der Abschnitt **Öffentliche Freigaben** und bei jeder laufenden Vorschau der Knopf **Öffentlich teilen**.
 
+**Starten und teilen:** Läuft die „test“- bzw. „main“-Vorschau noch nicht (Start bei Bedarf), startet „Starten und öffentlich teilen“ im Repo-Bereich sie und erzeugt den Link gleich. Bis die Vorschau läuft (1–2 Minuten), zeigt der Link „startet gerade“ und lädt sich selbst neu.
+
 ## Mehrere Apps im selben Browser
 
 Jede Freigabe hat einen eigenen Code. Öffnest du im selben Browser einen zweiten Link (oder gibst den Code ein), wird diese App aktiv, die erste bleibt freigeschaltet. Auf `/_share` (Lesezeichen setzen) siehst du alle freigeschalteten Vorschauen, wechselst per Knopf zwischen ihnen und kannst einen weiteren Code hinzufügen. Es sind bis zu 10 Apps pro Browser möglich. Ein neuer Code für dieselbe Vorschau (gleiches Repo, gleiche PR-Nummer) ersetzt den alten.

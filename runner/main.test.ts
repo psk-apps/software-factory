@@ -861,6 +861,18 @@ test("Dashboard: öffentliche Freigabe nur bei eingeschalteter Option, Sperre si
   assert.ok(page.includes('value="https://x/s/ABC"') && page.includes("Nur jetzt sichtbar"));
 });
 
+test("Dashboard: Starten und teilen nur bei Start bei Bedarf und ohne laufende Vorschau", async () => {
+  const { renderDashboard } = await import("./dashboard.ts");
+  const share = { url: "u", locked: false, failures: 0, max: 3, active: [] };
+  const repo = (extra = {}) => ({ repo: "o/app", url: "u", mainMode: "on-demand" as const, branch: "test", prs: [], issues: [], ...extra });
+  const page = (r: any, s: any = null) => renderDashboard({ updatedAt: "x", token: "T", previews: [], repos: [r], share: s ?? undefined } as any);
+  assert.ok(page(repo(), share).includes('name="start" value="1"') && page(repo(), share).includes("Starten und öffentlich teilen"));
+  assert.ok(!page(repo()).includes("Starten und öffentlich teilen"), "ohne share-Config nicht");
+  assert.ok(!page(repo({ mainLink: "http://h:4101" }), share).includes("Starten und öffentlich teilen"), "läuft schon");
+  assert.ok(!page(repo({ previewIssue: { number: 5, title: "t", url: "u" } }), share).includes("Starten und öffentlich teilen"), "startet schon");
+  assert.ok(!page(repo({ mainMode: "off" }), share).includes("Starten und öffentlich teilen"));
+});
+
 test("Dashboard: Beschriftung folgt dem Sammel-Branch", async () => {
   const { renderDashboard } = await import("./dashboard.ts");
   const repo = (branch?: string) => ({ repo: "o/app", url: "u", mainMode: "on-demand" as const, branch, prs: [], issues: [] });

@@ -2154,6 +2154,15 @@ function shareData(cfg: Config): DashShare | undefined {
   };
 }
 
+/** Vorschau des Haupt-Branchs (bei Bedarf) starten: ein Issue mit Label „preview“. */
+async function startMainPreview(repo: string): Promise<string> {
+  const issueUrl = (await gh(["issue", "create", "-R", repo, "--title", `Vorschau von ${stagingOf(repo) ?? "main"}`, "--label", "preview",
+    "--body", "Gestartet über das Dashboard der Software Factory. Issue schließen beendet die Vorschau."])).trim();
+  log("dashboard:preview-start", { repo, issue: issueUrl });
+  dash.dirty = true; wake(); dashKick?.();
+  return issueUrl;
+}
+
 async function dashboardData(cfg: Config): Promise<DashData> {
   const previews = await listPreviews();
   const ready = await Promise.all(previews.map((p) => p.running ? previewReady(p.slot) : Promise.resolve(false)));
@@ -2244,7 +2253,16 @@ function startDashboard(cfg: Config) {
           const issue = Number(form.get("issue"));
           const hours = Math.min(168, Math.max(1, Number(form.get("hours")) || 24));
           const running = (await listPreviews()).find((p) => p.repo === repo && p.issue === issue && p.running);
-          if (!dash.repos.has(repo) || !Number.isInteger(issue) || issue < 0 || !running) return back("Diese Vorschau läuft nicht (mehr).");
+          if (!dash.repos.has(repo) || !Number.isInteger(issue) || issue < 0) return back("Diese Vorschau läuft nicht (mehr).");
+          if (!running) {
+            // „Starten und teilen“: nur für die Vorschau des Haupt-Branchs. Der Link steht sofort, der Gateway zeigt „startet gerade“, bis sie läuft.
+            const starting = issue === 0 && !!dash.repos.get(repo)?.previewIssue;
+            if (!starting) {
+              if (issue !== 0 || form.get("start") !== "1") return back("Diese Vorschau läuft nicht (mehr).");
+              if (cfg.preview?.main !== "on-demand") return back("Starten geht nur mit preview.main = on-demand. Läuft die Vorschau dauerhaft, kannst du sie direkt teilen.");
+              await startMainPreview(repo);
+            }
+          }
           const made = createShare(shareState(cfg), { repo, issue, hours, now: Date.now() });
           setShareState(cfg, made.state);
           log("share:created", { repo, issue, hours }); // nie den Code loggen
@@ -2297,10 +2315,7 @@ function startDashboard(cfg: Config) {
           if (url.pathname === "/preview/start") {
             if (cfg.preview?.main !== "on-demand") return back("Vorschau bei Bedarf ist nicht eingeschaltet (preview.main = on-demand).");
             if (dash.repos.get(repo)?.previewIssue) return back("Für dieses Repo läuft schon eine Vorschau.");
-            const issueUrl = (await gh(["issue", "create", "-R", repo, "--title", "Vorschau von main", "--label", "preview",
-              "--body", "Gestartet über das Dashboard der Software Factory. Issue schließen beendet die Vorschau."])).trim();
-            log("dashboard:preview-start", { repo, issue: issueUrl });
-            dash.dirty = true; wake(); dashKick?.();
+            const issueUrl = await startMainPreview(repo);
             return back(`Vorschau für <b>${esc(repo)}</b> wird gebaut (1–2 Minuten): <a href="${esc(githubHref(issueUrl, isAndroid(req)))}">Issue</a>`);
           }
           const n = Number(form.get("issue"));
