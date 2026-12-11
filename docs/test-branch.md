@@ -9,6 +9,15 @@ Mit `"stagingBranch": "test"` in `/etc/software-factory/config.json` (danach `sy
 5. **Du mergst den Sammel-PR, wenn du ausrollen willst.** Das löst auf `main` den Build und das Image aus (GitHub Actions, danach holt es z. B. Watchtower).
 6. **Danach beginnt das Sammeln neu:** Die Factory holt `main` per Merge zurück in `test` (innerhalb einer Minute). Nichts wird zurückgesetzt oder per force-push überschrieben.
 
+## test und main gleichzeitig ansehen
+
+Mit Sammel-Branch gibt es pro Repo **zwei** Vorschauen mit eigenem Port und eigener Adresse:
+
+- **test** (der Sammelstand, wie bisher „main“-Vorschau) mit „Vorschau von test starten“,
+- **main** (der ausgerollte Stand) mit „Vorschau von main starten“.
+
+Beide startest du im Dashboard beim Repo, jeweils auch mit „Starten und öffentlich teilen“. Die main-Vorschau läuft nur bei Bedarf (Issue mit Label `preview-main`, Schließen beendet sie, gleiche Laufzeit wie die andere, `preview.mainHours`). Sie baut nach jedem Release von selbst neu. Voraussetzung ist wie bisher `preview.main = "on-demand"` in der Config.
+
 ## Hinweise
 
 - **Specs** gehen wie Features zuerst nach `test` und kommen erst mit dem Sammel-PR nach `main`. Nur die Einrichtung eines neuen Repos geht direkt auf `main`. Hast du eine Spec lokal mit `/write-spec` auf `main` gepusht, übernimmt die Factory sie automatisch in `test`.
