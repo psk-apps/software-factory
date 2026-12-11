@@ -57,6 +57,10 @@ Eigener Docker-Container pro Issue
 - **Lokale Skills** (`local-skills/`): `init` (Projekt aufsetzen inkl. Stack), `write-spec` (Spec im Interview erarbeiten), `to-factory` (an die Factory übergeben). Einmal pro Rechner installieren: `./scripts/install-local-skills.sh`.
 - **Projekt-Vorlage**: [factory-template](https://github.com/AlexPEClub/factory-template), stack-unabhängig. Neues Projekt: `./scripts/new-project.sh mein-projekt`.
 
+## Vorschau öffentlich teilen
+
+Mit `share` in der Config lässt sich eine laufende Vorschau im Dashboard „öffentlich teilen“: Link mit langem Zugangscode über Tailscale Funnel, nach 3 falschen Codes ist alles gesperrt, bis du eine neue Freigabe erzeugst. Einrichtung: [docs/oeffentliche-vorschau.md](docs/oeffentliche-vorschau.md).
+
 ## Updates der Factory
 
 Nach jedem Merge auf `main` dieses Repos aktualisiert sich die Factory selbst: Ein systemd-Timer (`factory-update.timer`) schaut alle 2 Minuten nach, nach einem Push über den Webhook sofort. Gibt es eine neue Version, läuft `factory-rollout` (pull, Job-Image bauen, Runner neu starten), aber erst, wenn gerade kein Agent arbeitet (spätestens nach 3 Stunden). Die aktuelle Version steht unten im Dashboard. Abschalten: `"autoUpdate": false` in der Config. Von Hand geht weiterhin `factory-rollout`; Verlauf: `journalctl -u factory-update`.
