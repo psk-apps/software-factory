@@ -35,7 +35,7 @@ Ein Kommentar des Factory-Accounts mit `<!-- software-factory-proxy: NAME -->` i
 
 Ziel: eine klare Entscheidung in wenigen Minuten. **Kein Code, keine Commits, kein Push.**
 
-Du prüfst gegen den **Standard-Branch** (`main`). Was nur in offenen PRs liegt, gibt es für dieses Issue noch nicht.
+Du prüfst gegen den **Standard-Branch** (`$FACTORY_DEFAULT_BRANCH`, meist `main`, bei Repos mit Sammel-Branch `test`). Was nur in offenen PRs liegt, gibt es für dieses Issue noch nicht.
 
 1. `factory-report checking "<was du prüfst>"`
 2. Lies Issue und alle Kommentare. Antworten des Menschen auf frühere Fragen gelten verbindlich.

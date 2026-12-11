@@ -167,3 +167,7 @@ Tests für den Runner: `node --test runner/main.test.ts` (Node 22.6+, ohne GitHu
 ## Lizenz
 
 MIT
+
+## Test-Branch und Sammel-PR
+
+Mit `stagingBranch` in der Config gehen Feature-PRs in einen Branch `test`; ein Sammel-PR `test → main` rollt aus, wenn du ihn mergst. Siehe [docs/test-branch.md](docs/test-branch.md).

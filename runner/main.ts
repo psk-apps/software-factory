@@ -48,6 +48,8 @@ export type Config = {
   hub?: { repo: string; template: string; visibility?: "private" | "public" };
   /** Zeitzone für Uhrzeiten in Kommentaren (z. B. „weiter ab 15:00“). Standard: Europe/Berlin */
   timeZone?: string;
+  /** Sammel-Branch (z. B. "test"): Feature-PRs gehen dorthin statt nach main, ein Sammel-PR test → main rollt aus. Leer = alles direkt auf main. */
+  stagingBranch?: string;
   /** Wie die Factory auf deine Freigabe (`/merge` im Issue) mergt. Standard: squash */
   mergeMethod?: "squash" | "merge" | "rebase";
   /** Dashboard auf Port 4000 (hinter Caddy mit Passwort); läuft automatisch, wenn preview gesetzt ist. port = interner Port. */
@@ -648,6 +650,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=${target || phase === "spec" ? "main" : `factory/${issue.number}`}`,
     "-e", `MODEL=${cfg.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`, ...targetEnv,
+    ...(!target && phase !== "spec" && stagingOf(repo) ? ["-e", `STAGING_BRANCH=${stagingOf(repo)}`] : []), // Feature-PRs gehen in den Sammel-Branch
     "-e", "GH_TOKEN", "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     "-v", `${dir}:/work`, ...scenarioMount,
     target ? cfg.image : await imageFor(cfg, repo),
@@ -1047,7 +1050,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
   if (cfg.preview.main) {
     try {
       const [branch, topics] = (await gh(["api", `repos/${repo}`, "--jq", '[.default_branch, (.topics // [] | join(","))] | @tsv'])).trim().split("\t");
-      defaultBranch = branch || "main";
+      defaultBranch = stagingOf(repo) ?? (branch || "main"); // mit Sammel-Branch zeigt die „main“-Vorschau diesen Stand
       let want = cfg.preview.main === true || (topics ?? "").split(",").includes("factory-preview");
       if (want) onDemand = false; // läuft dauerhaft
       if (onDemand && !want) {
@@ -1284,6 +1287,9 @@ async function prepareApp(cfg: Config, issue: Issue): Promise<string | null> {
     await Bun.sleep(2000);
   }
   await gh(["repo", "edit", target, "--add-topic", cfg.org?.topic ?? DEFAULT_TOPIC]);
+  // Branches nach dem Merge behalten (sonst löscht GitHub den Sammel-Branch) und main schützen
+  await gh(["repo", "edit", target, "--delete-branch-on-merge=false"]).catch((e) => log("repo:edit-failed", { repo: target, error: String(e).slice(0, 200) }));
+  await protectBranch(target, await gh(["api", `repos/${target}`, "--jq", ".default_branch"]).then((b) => b.trim() || "main").catch(() => "main"));
   await ensureRepo(cfg, target);
   setState(cfg, hub.repo, issue.number, { ...state, target });
   discovered.at = 0; // beim nächsten Durchlauf neu einlesen
@@ -1433,12 +1439,85 @@ export function readmeWithFeatures(readme: string, features: { id: string; name:
   return next === readme ? null : next;
 }
 
-async function updateFile(repo: string, path: string, change: (text: string) => string | null, message: string): Promise<boolean> {
-  const file = JSON.parse(await gh(["api", `repos/${repo}/contents/${path}`])) as { sha: string; content: string };
+/** Branch vor Löschen und force-push schützen. Direkte Pushes und PR-Merges bleiben möglich (die Factory pusht Specs und die Einrichtung auf main).
+ *  Klappt nur, wenn GitHub es für das Repo erlaubt (private Repos brauchen bei GitHub Free keinen Schutz-Zugriff); Fehler werden nur protokolliert. */
+export async function protectBranch(repo: string, branch: string) {
+  await gh(["api", "-X", "PUT", `repos/${repo}/branches/${encodeURIComponent(branch)}/protection`,
+    "-F", "required_status_checks=null", "-F", "enforce_admins=false", "-F", "required_pull_request_reviews=null", "-F", "restrictions=null",
+    "-F", "allow_force_pushes=false", "-F", "allow_deletions=false"])
+    .then(() => log("branch:protected", { repo, branch }))
+    .catch((e) => log("branch:protect-failed", { repo, branch, error: String(e).slice(0, 200) }));
+}
+
+// ---------- Sammel-Branch (stagingBranch) und Sammel-PR ----------
+// Feature-PRs landen im Branch „test“. Ein Sammel-PR test → main fasst alle gemergten Stände zusammen; du mergst ihn, wenn du ausrollen willst.
+// Danach holt die Factory main zurück in test, das Sammeln beginnt von vorn.
+
+const stagingBranches = new Map<string, string>();
+const stagingChecked = new Map<string, number>();
+/** Aktiver Sammel-Branch eines Repos (undefined = Feature-PRs gehen direkt nach main). */
+export const stagingOf = (repo: string) => stagingBranches.get(repo);
+
+const RELEASE_MARK = "<!-- software-factory-release -->";
+export function releaseText(prs: { number: number; title: string }[]): { title: string; body: string } {
+  const ids = [...new Set(prs.flatMap((p) => p.title.match(/PROJ-\d+/gi) ?? []).map((x) => x.toUpperCase()))];
+  const title = ids.length ? `Release: ${ids.join(", ")}` : `Release: ${prs.length} Änderung${prs.length === 1 ? "" : "en"}`;
+  const list = prs.length ? prs.map((p) => `- #${p.number} ${p.title}`).join("\n") : "_Keine einzelnen PRs gefunden (Änderungen ohne PR)._";
+  return { title, body: `### Sammel-PR für den Release\n\nEnthält alles, was seit dem letzten Release im Test-Branch gemergt wurde:\n\n${list}\n\n_Merge dieses PRs rollt aus (Build auf main). Danach beginnt das Sammeln von vorn. Die Factory pflegt diesen PR selbst._\n\n${RELEASE_MARK}` };
+}
+
+async function ensureStaging(cfg: Config, repo: string): Promise<string | undefined> {
+  const name = cfg.stagingBranch;
+  if (!name) return undefined;
+  if (Date.now() - (stagingChecked.get(repo) ?? 0) < 60_000) return stagingBranches.get(repo);
+  stagingChecked.set(repo, Date.now());
+  const def = (await gh(["api", `repos/${repo}`, "--jq", ".default_branch"])).trim();
+  // Nur eingerichtete App-Repos (Steuer-Repo und neue Repos ohne Grundgerüst bleiben auf main)
+  const hasSetup = def && name !== def && await gh(["api", `repos/${repo}/contents/.factory/setup.json?ref=${encodeURIComponent(def)}`, "--jq", ".sha"]).then(() => true).catch(() => false);
+  if (!hasSetup) { stagingBranches.delete(repo); return undefined; }
+  const exists = await gh(["api", `repos/${repo}/branches/${encodeURIComponent(name)}`, "--jq", ".name"]).then(() => true).catch(() => false);
+  if (!exists) {
+    const sha = (await gh(["api", `repos/${repo}/commits/${encodeURIComponent(def)}`, "--jq", ".sha"])).trim();
+    await gh(["api", "-X", "POST", `repos/${repo}/git/refs`, "-f", `ref=refs/heads/${name}`, "-f", `sha=${sha}`]);
+    log("staging:created", { repo, branch: name, from: def });
+    await protectBranch(repo, name);
+  } else {
+    // main holt der Sammel-Branch regelmäßig nach (Specs, Release-Merges), ohne Verlust
+    const behind = Number((await gh(["api", `repos/${repo}/compare/${encodeURIComponent(name)}...${encodeURIComponent(def)}`, "--jq", ".ahead_by"]).catch(() => "0")).trim());
+    if (behind > 0) {
+      await gh(["api", "-X", "POST", `repos/${repo}/merges`, "-f", `base=${name}`, "-f", `head=${def}`, "-f", `commit_message=Merge ${def} into ${name}`])
+        .then(() => log("staging:synced", { repo, branch: name, commits: behind }))
+        .catch((e) => log("staging:sync-failed", { repo, branch: name, error: String(e).slice(0, 300) }));
+    }
+  }
+  stagingBranches.set(repo, name);
+  await ensureReleasePr(repo, def, name).catch((e) => log("release:error", { repo, error: String(e) }));
+  return name;
+}
+
+/** Legt den Sammel-PR test → main an oder aktualisiert ihn, solange es Änderungen gibt. */
+async function ensureReleasePr(repo: string, def: string, name: string) {
+  const cmp = JSON.parse(await gh(["api", `repos/${repo}/compare/${encodeURIComponent(def)}...${encodeURIComponent(name)}`, "--jq", "{files: (.files | length), commits: [.commits[].sha]}"])) as { files: number; commits: string[] };
+  if (!cmp.files) return; // nichts zu rollen aus
+  const inRelease = new Set(cmp.commits);
+  const merged = JSON.parse(await gh(["pr", "list", "-R", repo, "--base", name, "--state", "merged", "--json", "number,title,mergeCommit", "--limit", "100"])) as { number: number; title: string; mergeCommit?: { oid: string } }[];
+  const { title, body } = releaseText(merged.filter((p) => p.mergeCommit && inRelease.has(p.mergeCommit.oid)).sort((a, b) => a.number - b.number));
+  const open = JSON.parse(await gh(["pr", "list", "-R", repo, "--head", name, "--base", def, "--state", "open", "--json", "number,title,body"]))[0] as { number: number; title: string; body: string } | undefined;
+  if (!open) {
+    await gh(["api", "-X", "POST", `repos/${repo}/pulls`, "-f", `title=${title}`, "-f", `head=${name}`, "-f", `base=${def}`, "-f", `body=${body}`]);
+    log("release:opened", { repo, title });
+  } else if (open.title !== title || (open.body ?? "").trim() !== body.trim()) {
+    await gh(["pr", "edit", String(open.number), "-R", repo, "--title", title, "--body", body]);
+    log("release:updated", { repo, pr: open.number, title });
+  }
+}
+
+async function updateFile(repo: string, path: string, change: (text: string) => string | null, message: string, branch?: string): Promise<boolean> {
+  const file = JSON.parse(await gh(["api", `repos/${repo}/contents/${path}${branch ? `?ref=${encodeURIComponent(branch)}` : ""}`])) as { sha: string; content: string };
   const next = change(Buffer.from(file.content.replace(/\s/g, ""), "base64").toString("utf8"));
   if (!next) return false;
   await gh(["api", "-X", "PUT", `repos/${repo}/contents/${path}`,
-    "-f", `message=${message}`, "-f", `content=${Buffer.from(next, "utf8").toString("base64")}`, "-f", `sha=${file.sha}`]);
+    "-f", `message=${message}`, "-f", `content=${Buffer.from(next, "utf8").toString("base64")}`, "-f", `sha=${file.sha}`, ...(branch ? ["-f", `branch=${branch}`] : [])]);
   return true;
 }
 
@@ -1462,11 +1541,11 @@ async function markMerged(repo: string, issue: Issue, cfg?: Config) {
   const id = featureIdOf(issue, pr, cfg);
   if (!id) { log("index:no-id", { repo, issue: issue.number, title: issue.title }); return; }
   try {
-    if (await updateFile(repo, "features/INDEX.md", (t) => setIndexStatus(t, id, "Merged"), `docs(${id}): Status Merged`)) {
+    if (await updateFile(repo, "features/INDEX.md", (t) => setIndexStatus(t, id, "Merged"), `docs(${id}): Status Merged`, stagingOf(repo))) {
       log("index:merged", { repo, issue: issue.number, id });
     }
-    const index = Buffer.from((await gh(["api", `repos/${repo}/contents/features/INDEX.md`, "--jq", ".content"])).replace(/\s/g, ""), "base64").toString("utf8");
-    if (await updateFile(repo, "README.md", (t) => readmeWithFeatures(t, mergedFeatures(index)), `docs(${id}): Funktionen in der README`)) {
+    const index = Buffer.from((await gh(["api", `repos/${repo}/contents/features/INDEX.md${stagingOf(repo) ? `?ref=${encodeURIComponent(stagingOf(repo)!)}` : ""}`, "--jq", ".content"])).replace(/\s/g, ""), "base64").toString("utf8");
+    if (await updateFile(repo, "README.md", (t) => readmeWithFeatures(t, mergedFeatures(index)), `docs(${id}): Funktionen in der README`, stagingOf(repo))) {
       log("readme:updated", { repo, issue: issue.number, id });
     }
   } catch (e) {
@@ -1581,7 +1660,7 @@ async function dependencyMerged(repo: string, dep: string): Promise<boolean> {
   if (dep.startsWith("#")) numbers = [Number(dep.slice(1))];
   else {
     // 1. Feature-Karte: Status „Merged“ (setzt die Factory nach jedem Merge, auch von Hand pflegbar)
-    const index = await gh(["api", `repos/${repo}/contents/features/INDEX.md`, "--jq", ".content"])
+    const index = await gh(["api", `repos/${repo}/contents/features/INDEX.md${stagingOf(repo) ? `?ref=${encodeURIComponent(stagingOf(repo)!)}` : ""}`, "--jq", ".content"])
       .then((c) => Buffer.from(c.replace(/\s/g, ""), "base64").toString("utf8")).catch(() => "");
     if (mergedFeatures(index).some((f) => f.id === dep.toUpperCase())) return true;
     // 2. Gemergter PR mit der ID im Titel („feat(PROJ-7): …“), falls die Karte noch nicht nachgezogen ist
@@ -1700,6 +1779,7 @@ async function adoptAssigned(cfg: Config, repo: string, label: string) {
 }
 
 async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number }) {
+  await ensureStaging(cfg, repo).catch((e) => log("staging:error", { repo, error: String(e) }));
   await adoptAssigned(cfg, repo, cfg.label);
   const issues: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", cfg.label, "--state", "open",
     "--json", "number,title,body,url,labels,comments", "--limit", "100"]));

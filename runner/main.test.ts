@@ -832,6 +832,17 @@ test("Neue App: Vorlage im Steuer-Repo und Link im Dashboard", async () => {
   assert.ok(pc.includes('href="https://github.com/o/hub/issues/new/choose"'), "Rechner: Vorlagenauswahl");
 });
 
+test("Sammel-PR: Titel und Liste aus den gemergten PRs", async () => {
+  const { releaseText } = await import("./main.ts");
+  const r = releaseText([{ number: 4, title: "feat(PROJ-6): Galerie" }, { number: 7, title: "fix(PROJ-6): Bild" }, { number: 9, title: "feat(PROJ-8): Menü" }]);
+  assert.equal(r.title, "Release: PROJ-6, PROJ-8");
+  assert.ok(r.body.includes("- #4 feat(PROJ-6): Galerie") && r.body.includes("- #9 feat(PROJ-8): Menü"));
+  assert.ok(r.body.includes("software-factory-release"));
+  assert.equal(releaseText([{ number: 2, title: "Aufräumen" }]).title, "Release: 1 Änderung");
+  assert.equal(releaseText([{ number: 2, title: "a" }, { number: 3, title: "b" }]).title, "Release: 2 Änderungen");
+  assert.ok(releaseText([]).body.includes("Keine einzelnen PRs"));
+});
+
 test("Dashboard: öffentliche Freigabe nur bei eingeschalteter Option, Sperre sichtbar", async () => {
   const { renderDashboard, renderSharePage } = await import("./dashboard.ts");
   const prev = { repo: "o/r", kind: "pr" as const, issue: 3, link: "http://h:4001", sha: "abc", ready: true, shareIssue: 3 };
