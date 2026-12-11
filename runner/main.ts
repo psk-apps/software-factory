@@ -100,6 +100,7 @@ const REPO_LABELS: [string, string, string][] = [
   ["factory:done", "0E8A16", "Factory: gemergt"],
   ["factory:failed", "D93F0B", "Factory: technisch hängen geblieben"],
   ["preview", "0E8A16", "Factory: Vorschau von main starten, solange dieses Issue offen ist"],
+  ["preview-main", "0E8A16", "Factory: Vorschau von main (Produktiv) starten, solange dieses Issue offen ist"],
 ];
 const NEW_APP_LABEL: [string, string, string] = ["new-app", "0E8A16", "Factory: neue App anlegen und einrichten"];
 const DEFAULT_TOPIC = "factory-app";
@@ -874,19 +875,23 @@ async function cleanupOrphanPreviews(cfg: Config, known: string[]) {
 
 // Dauerhafte Vorschau von main: fester Platz je Repo ab 101 (Port 4101 …), damit der Link gleich bleibt
 const MAIN_SLOT_BASE = 100;
-function mainSlot(cfg: Config, repo: string): number {
+/** Eintrag der Vorschau von main, wenn ein Sammel-Branch existiert (Eintrag 0 ist dann der Sammel-Branch, z. B. „test“). */
+export const PROD = -1;
+export const previewKey = (issue: number) => issue === 0 ? "main" : issue === PROD ? "prod" : String(issue);
+function mainSlot(cfg: Config, repo: string, prod = false): number {
   const file = join(cfg.dataDir, "main-previews.json");
   let map: Record<string, number> = {};
   try { map = JSON.parse(readFileSync(file, "utf8")); } catch {}
-  if (!map[repo]) {
+  const key = prod ? `${repo}#prod` : repo;
+  if (!map[key]) {
     const used = new Set(Object.values(map));
     let slot = MAIN_SLOT_BASE + 1;
     while (used.has(slot)) slot++;
-    map[repo] = slot;
+    map[key] = slot;
     mkdirSync(cfg.dataDir, { recursive: true });
     writeFileSync(file, JSON.stringify(map, null, 2));
   }
-  return map[repo];
+  return map[key];
 }
 
 const PREVIEW_START = "<!-- factory:preview:start -->";
@@ -998,7 +1003,7 @@ async function startComposePreview(cfg: Config, repo: string, issueNr: number, s
       composeRejected.add(`${project}@${sha}`);
       log("preview:compose-error", { repo, issue: issueNr, project, error: String(e).slice(0, 1500) });
       const detail = redact(String(e)).replace(/```/g, "'''").slice(-1500);
-      if (issueNr) await comment(repo, issueNr, "preview-rejected",
+      if (issueNr > 0) await comment(repo, issueNr, "preview-rejected",
         "### ⚠️ Vorschau konnte nicht gebaut werden\n\n```\n" + detail + "\n```\n\n_Mit einem neuen Stand im PR versucht die Factory es erneut._").catch(() => {});
     })
     .finally(() => composeStarting.delete(project));
@@ -1006,14 +1011,14 @@ async function startComposePreview(cfg: Config, repo: string, issueNr: number, s
 }
 
 /** Offenes Issue mit Label preview (von einer berechtigten Person). Nach mainHours wird es mit Hinweis geschlossen. */
-async function onDemandPreviewIssue(cfg: Config, repo: string): Promise<Issue | undefined> {
-  const list = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", "preview", "--state", "open",
+async function onDemandPreviewIssue(cfg: Config, repo: string, label = "preview"): Promise<Issue | undefined> {
+  const list = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", label, "--state", "open",
     "--json", "number,title,body,url,labels,comments,author,createdAt", "--limit", "10"])) as (Issue & { createdAt: string })[];
   const hours = cfg.preview?.mainHours ?? 8;
   for (const issue of list.sort((a, b) => a.number - b.number)) {
     if (!isTrusted(cfg, issue.author?.login ?? "")) continue;
     if (Date.now() - Date.parse(issue.createdAt) > hours * 3_600_000) {
-      await comment(repo, issue.number, "preview-ended", `### ⏹️ Vorschau beendet\n\nSie lief ${hours} Stunden. Ein neues Issue mit Label \`preview\` startet sie wieder.`);
+      await comment(repo, issue.number, "preview-ended", `### ⏹️ Vorschau beendet\n\nSie lief ${hours} Stunden. Ein neues Issue mit Label \`${label}\` startet sie wieder.`);
       await gh(["issue", "close", String(issue.number), "-R", repo]).catch(() => {});
       log("preview:main-timeout", { repo, issue: issue.number });
       continue;
@@ -1045,12 +1050,15 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
 
   // Vorschau von main (Eintrag 0): immer, per Topic factory-preview oder solange ein Issue mit Label preview offen ist
   let defaultBranch = "main";
+  let prodBranch = "main"; // der echte Standard-Branch, auch wenn „defaultBranch“ der Sammel-Branch ist
   let previewIssue: Issue | undefined;
+  let prodIssue: Issue | undefined;
   let onDemand = cfg.preview.main === "on-demand";
   if (cfg.preview.main) {
     try {
       const [branch, topics] = (await gh(["api", `repos/${repo}`, "--jq", '[.default_branch, (.topics // [] | join(","))] | @tsv'])).trim().split("\t");
-      defaultBranch = stagingOf(repo) ?? (branch || "main"); // mit Sammel-Branch zeigt die „main“-Vorschau diesen Stand
+      prodBranch = branch || "main";
+      defaultBranch = stagingOf(repo) ?? prodBranch; // mit Sammel-Branch zeigt die „main“-Vorschau diesen Stand
       let want = cfg.preview.main === true || (topics ?? "").split(",").includes("factory-preview");
       if (want) onDemand = false; // läuft dauerhaft
       if (onDemand && !want) {
@@ -1063,6 +1071,16 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
         if (sha && hasSetup) wanted.set(0, { url: previewIssue?.url ?? "", number: 0, sha });
       }
     } catch (e) { log("preview:main-error", { repo, error: String(e) }); }
+    // Mit Sammel-Branch zusätzlich die Vorschau von main (Produktiv), bei Bedarf per Issue mit Label preview-main
+    if (stagingOf(repo)) {
+      try {
+        prodIssue = await onDemandPreviewIssue(cfg, repo, "preview-main");
+        if (prodIssue) {
+          const sha = (await gh(["api", `repos/${repo}/commits/${encodeURIComponent(prodBranch)}`, "--jq", ".sha"])).trim();
+          if (sha) wanted.set(PROD, { url: prodIssue.url, number: 0, sha });
+        }
+      } catch (e) { log("preview:prod-error", { repo, error: String(e) }); }
+    }
   }
 
   let changed = !caddyFresh;
@@ -1082,13 +1100,13 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
 
   for (const [issueNr, pr] of wanted) {
     if (previews.some((p) => p.issue === issueNr)) continue;
-    const projectName = `sf-preview-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}-${issueNr === 0 ? "main" : issueNr}`;
+    const projectName = `sf-preview-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}-${previewKey(issueNr)}`;
     if (composeStarting.has(projectName)) continue;                       // wird gerade gebaut
     if (composeRejected.has(`${projectName}@${pr.sha}`)) continue;        // dieser Stand wurde schon abgelehnt
-    const slot = issueNr === 0 ? mainSlot(cfg, repo) : Array.from({ length: max }, (_, i) => i + 1).find((s) => !usedSlots.has(s));
+    const slot = issueNr === 0 ? mainSlot(cfg, repo) : issueNr === PROD ? mainSlot(cfg, repo, true) : Array.from({ length: max }, (_, i) => i + 1).find((s) => !usedSlots.has(s));
     if (!slot) { log("preview:no-slot", { repo, issue: issueNr }); continue; }
     usedSlots.add(slot);
-    const name = `sf-preview-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}-${issueNr === 0 ? "main" : issueNr}`;
+    const name = `sf-preview-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}-${previewKey(issueNr)}`;
     const image = await imageFor(cfg, repo);
 
     // 1. Quellcode in einem kurzen Container mit GitHub-Zugang holen …
@@ -1097,7 +1115,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     mkdirSync(src, { recursive: true });
     chownSync(src, CONTAINER_UID, CONTAINER_UID);
     const ghToken = (await gh(["auth", "token"])).trim();
-    await docker(["run", "--rm", "-e", `REPO=${repo}`, "-e", `BRANCH=${issueNr === 0 ? defaultBranch : `factory/${issueNr}`}`, "-e", "GH_TOKEN",
+    await docker(["run", "--rm", "-e", `REPO=${repo}`, "-e", `BRANCH=${issueNr === 0 ? defaultBranch : issueNr === PROD ? prodBranch : `factory/${issueNr}`}`, "-e", "GH_TOKEN",
       "-v", `${src}:/src`, "--entrypoint", "bash", image, "-c",
       `gh auth setup-git >/dev/null && gh repo clone "$REPO" /src/app -- --quiet --depth 1 --branch "$BRANCH"`], { GH_TOKEN: ghToken });
 
@@ -1108,7 +1126,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
       if (error) {
         composeRejected.add(`${name}@${pr.sha}`);
         log("preview:compose-rejected", { repo, issue: issueNr, error });
-        if (issueNr) await comment(repo, issueNr, "preview-rejected",
+        if (issueNr > 0) await comment(repo, issueNr, "preview-rejected",
           `### ⚠️ Vorschau nicht gestartet\n\nDie \`${composeFile.split("/").pop()}\` kann die Factory so nicht als Vorschau starten:\n\n\`\`\`\n${redact(error).slice(0, 1500)}\n\`\`\`\n\n_Mit einem neuen Stand im PR versucht sie es erneut._`);
       }
       changed = true;
@@ -1127,7 +1145,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
       "-v", `${src}/app:/app`, "--entrypoint", "/factory/preview.sh", image], extra);
     changed = true;
     const link = previewLink(cfg, slot);
-    log("preview:started", { repo, issue: issueNr, ...(issueNr ? { pr: pr.number } : { branch: defaultBranch }), url: link });
+    log("preview:started", { repo, issue: issueNr, ...(issueNr > 0 ? { pr: pr.number } : { branch: issueNr === PROD ? prodBranch : defaultBranch }), url: link });
 
   }
 
@@ -1143,17 +1161,20 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     const key = `${repo}#${pr.number}@${pr.url}@${link}@${p.sha}`;
     if (previewNoticePosted.has(key)) continue;
     if (!(await previewReady(p.slot))) continue; // App baut noch: nächster Durchlauf
-    if (p.issue === 0) {
+    if (p.issue === 0 || p.issue === PROD) {
       // main-Vorschau: Link in die README; bei Bedarf-Vorschau zusätzlich als Kommentar im Issue mit Label preview
-      try {
+      const prod = p.issue === PROD;
+      const noticeIssue = prod ? prodIssue : previewIssue;
+      const shownBranch = prod ? prodBranch : defaultBranch;
+      if (!prod) try {
         if (await updateFile(repo, "README.md", (t) => readmeWithPreview(t, link, onDemand), "docs: Link zur Vorschau von main")) log("readme:preview", { repo, url: link });
       } catch (e) { log("readme:error", { repo, error: String(e) }); }
-      if (previewIssue && !hasNotice(previewIssue.comments, link, p.sha)) {
+      if (noticeIssue && !hasNotice(noticeIssue.comments, link, p.sha)) {
         const hours = cfg.preview.mainHours ?? 8;
-        await comment(repo, previewIssue.number, "preview", `### 🔍 Vorschau von ${defaultBranch} läuft\n\n${link}/\n\nStand \`${p.sha.slice(0, 7)}\` · Login: \`factory\`\n\n_Nach jedem Merge baut sie neu. Issue schließen beendet sie; nach ${hours} Stunden endet sie von selbst._`);
+        await comment(repo, noticeIssue.number, "preview", `### 🔍 Vorschau von ${shownBranch} läuft\n\n${link}/\n\nStand \`${p.sha.slice(0, 7)}\` · Login: \`factory\`\n\n_Nach jedem Merge baut sie neu. Issue schließen beendet sie; nach ${hours} Stunden endet sie von selbst._`);
       }
       previewNoticePosted.add(key);
-      log("preview:ready", { repo, branch: defaultBranch, url: link, sha: p.sha.slice(0, 7) });
+      log("preview:ready", { repo, branch: shownBranch, url: link, sha: p.sha.slice(0, 7) });
       continue;
     }
     const text = `### 🔍 Vorschau läuft\n\n${link}/\n\nStand \`${p.sha.slice(0, 7)}\` · Login: \`factory\` · Passwort: steht in \`/etc/software-factory/config.json\` auf dem Server.\n\n_Nach Merge oder Schließen des PRs wird sie entfernt._`;
@@ -2009,7 +2030,7 @@ async function tick(cfg: Config) {
 
 const DASH_PORT = 4000;
 const DASH_TOKEN = randomBytes(16).toString("hex");
-type DashRepoData = { url: string; prs: (DashItem & { head: string })[]; issues: DashItem[]; previewIssue?: DashItem; envVars?: EnvVar[] };
+type DashRepoData = { url: string; prs: (DashItem & { head: string })[]; issues: DashItem[]; previewIssue?: DashItem; prodIssue?: DashItem; envVars?: EnvVar[] };
 
 /** .env.example aus dem Standard-Branch: welche Variablen die App erwartet (null = keine Datei). */
 async function fetchEnvExample(repo: string, ref?: string): Promise<EnvVar[] | undefined> {
@@ -2081,14 +2102,16 @@ async function doRefreshDashboard(cfg: Config, repos: string[]) {
         fetchEnvExample(repo),
       ]);
       const preview = issues.find((i) => i.labels.some((l) => l.name === "preview"));
+      const prodPreview = issues.find((i) => i.labels.some((l) => l.name === "preview-main"));
       // Variablen, die ein offener PR neu einführt (in main noch nicht vorhanden): sonst ließe sich die PR-Vorschau nicht einrichten
       const prVars = await Promise.all(prs.map(async (p) => ({ pr: p.number, vars: await fetchEnvExample(repo, p.headRefName) })));
       const allVars = mergeEnvVars(envVars, prVars);
       next.set(repo, {
         url: `https://github.com/${repo}`,
-        issues: issues.filter((i) => i !== preview).map((i) => ({ number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? undefined })),
+        issues: issues.filter((i) => i !== preview && i !== prodPreview).map((i) => ({ number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? undefined })),
         prs: prs.map((p) => ({ number: p.number, title: p.title, url: p.url, head: p.headRefName })),
         previewIssue: preview ? { number: preview.number, title: preview.title, url: preview.url } : undefined,
+        prodIssue: prodPreview ? { number: prodPreview.number, title: prodPreview.title, url: prodPreview.url } : undefined,
         envVars: allVars,
       });
     } catch (e) {
@@ -2125,7 +2148,7 @@ async function cachedPreviews(): Promise<Preview[]> { // pro Seitenaufruf kämen
   if (Date.now() - previewCache.at > 3000) previewCache = { at: Date.now(), list: await listPreviews() };
   return previewCache.list;
 }
-const shareWhat = (issue: number) => issue === 0 ? "main" : `PR #${issue}`;
+const shareWhat = (issue: number, repo = "") => issue === PROD ? "main" : issue === 0 ? stagingOf(repo) ?? "main" : `PR #${issue}`;
 
 function startShareGateway(cfg: Config) {
   if (!cfg.share) return;
@@ -2151,13 +2174,15 @@ function shareData(cfg: Config): DashShare | undefined {
   return {
     url: cfg.share.url, locked: st.locked, failures: st.failures, max: MAX_FAILURES,
     lockedAt: st.lockedAt ? fmt.format(new Date(st.lockedAt)) : undefined,
-    active: st.shares.map((x) => ({ id: x.id, repo: x.repo, what: `${x.repo.split("/")[1] ?? x.repo} · ${shareWhat(x.issue)}`, expires: fmt.format(new Date(x.expiresAt)), link: "" })),
+    active: st.shares.map((x) => ({ id: x.id, repo: x.repo, what: `${x.repo.split("/")[1] ?? x.repo} · ${shareWhat(x.issue, x.repo)}`, expires: fmt.format(new Date(x.expiresAt)), link: "" })),
   };
 }
 
 /** Vorschau des Haupt-Branchs (bei Bedarf) starten: ein Issue mit Label „preview“. */
-async function startMainPreview(repo: string): Promise<string> {
-  const issueUrl = (await gh(["issue", "create", "-R", repo, "--title", `Vorschau von ${stagingOf(repo) ?? "main"}`, "--label", "preview",
+async function startMainPreview(repo: string, prod = false): Promise<string> {
+  const label = prod ? "preview-main" : "preview";
+  if (prod) await gh(["label", "create", label, "-R", repo, "--color", "0E8A16", "--description", "Factory: Vorschau von main (Produktiv) starten, solange dieses Issue offen ist", "--force"]).catch(() => {});
+  const issueUrl = (await gh(["issue", "create", "-R", repo, "--title", prod ? "Vorschau von main" : `Vorschau von ${stagingOf(repo) ?? "main"}`, "--label", label,
     "--body", "Gestartet über das Dashboard der Software Factory. Issue schließen beendet die Vorschau."])).trim();
   log("dashboard:preview-start", { repo, issue: issueUrl });
   dash.dirty = true; wake(); dashKick?.();
@@ -2171,6 +2196,10 @@ async function dashboardData(cfg: Config): Promise<DashData> {
   const items: DashPreview[] = previews.map((p, i): DashPreview => {
     const r = dash.repos.get(p.repo);
     const link = previewLink(cfg, p.slot);
+    if (p.issue === PROD) {
+      return { repo: p.repo, kind: "main", prod: true, branch: "main", issue: r?.prodIssue?.number ?? 0, link, sha: p.sha, ready: ready[i],
+        issueUrl: r?.prodIssue?.url, stoppable: !!r?.prodIssue, shareIssue: PROD };
+    }
     if (p.issue === 0) {
       return { repo: p.repo, kind: "main", branch: stagingOf(p.repo), issue: r?.previewIssue?.number ?? 0, link, sha: p.sha, ready: ready[i],
         issueUrl: r?.previewIssue?.url, stoppable: onDemand && !!r?.previewIssue, shareIssue: 0 };
@@ -2181,9 +2210,10 @@ async function dashboardData(cfg: Config): Promise<DashData> {
   }).sort((x, y) => x.repo.localeCompare(y.repo) || x.issue - y.issue);
   const stored = readStoredEnv(cfg);
   const repos: DashRepo[] = [...dash.repos.entries()].sort(([x], [y]) => x.localeCompare(y)).map(([repo, r]): DashRepo => {
-    const main = items.find((p) => p.repo === repo && p.kind === "main");
+    const main = items.find((p) => p.repo === repo && p.kind === "main" && !p.prod);
+    const prod = items.find((p) => p.repo === repo && p.prod);
     return {
-      repo, url: r.url, prs: r.prs, issues: r.issues, previewIssue: r.previewIssue, branch: stagingOf(repo),
+      repo, url: r.url, prs: r.prs, issues: r.issues, previewIssue: r.previewIssue, branch: stagingOf(repo), prodIssue: r.prodIssue, prodLink: prod?.ready ? prod.link : undefined,
       env: r.envVars?.length ? (() => {
         const have = previewEnv(cfg, repo, stored);
         const missing = r.envVars!.filter((v) => !(v.name in have)).map((v) => v.name);
@@ -2254,14 +2284,15 @@ function startDashboard(cfg: Config) {
           const issue = Number(form.get("issue"));
           const hours = Math.min(168, Math.max(1, Number(form.get("hours")) || 24));
           const running = (await listPreviews()).find((p) => p.repo === repo && p.issue === issue && p.running);
-          if (!dash.repos.has(repo) || !Number.isInteger(issue) || issue < 0) return back("Diese Vorschau läuft nicht (mehr).");
+          if (!dash.repos.has(repo) || !Number.isInteger(issue) || issue < PROD) return back("Diese Vorschau läuft nicht (mehr).");
           if (!running) {
             // „Starten und teilen“: nur für die Vorschau des Haupt-Branchs. Der Link steht sofort, der Gateway zeigt „startet gerade“, bis sie läuft.
-            const starting = issue === 0 && !!dash.repos.get(repo)?.previewIssue;
+            const starting = issue === 0 ? !!dash.repos.get(repo)?.previewIssue : issue === PROD && !!dash.repos.get(repo)?.prodIssue;
             if (!starting) {
-              if (issue !== 0 || form.get("start") !== "1") return back("Diese Vorschau läuft nicht (mehr).");
+              if (issue > 0 || form.get("start") !== "1") return back("Diese Vorschau läuft nicht (mehr).");
               if (cfg.preview?.main !== "on-demand") return back("Starten geht nur mit preview.main = on-demand. Läuft die Vorschau dauerhaft, kannst du sie direkt teilen.");
-              await startMainPreview(repo);
+              if (issue === PROD && !stagingOf(repo)) return back("Eine eigene main-Vorschau gibt es nur mit Sammel-Branch (stagingBranch).");
+              await startMainPreview(repo, issue === PROD);
             }
           }
           const made = createShare(shareState(cfg), { repo, issue, hours, now: Date.now() });
@@ -2269,7 +2300,7 @@ function startDashboard(cfg: Config) {
           log("share:created", { repo, issue, hours }); // nie den Code loggen
           dashKick?.();
           const expires = new Intl.DateTimeFormat("de-DE", { timeZone: cfg.timeZone ?? "Europe/Berlin", dateStyle: "short", timeStyle: "short" }).format(new Date(made.share.expiresAt));
-          return new Response(renderSharePage({ repo, what: shareWhat(issue), token: made.token, link: `${cfg.share.url.replace(/\/$/, "")}/s/${made.token}`, expires, back: "/" }),
+          return new Response(renderSharePage({ repo, what: shareWhat(issue, repo), token: made.token, link: `${cfg.share.url.replace(/\/$/, "")}/s/${made.token}`, expires, back: "/" }),
             { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
         }
         if (url.pathname === "/env") {
@@ -2292,7 +2323,7 @@ function startDashboard(cfg: Config) {
                 log("dashboard:env-saved", { repo, names: Object.keys(values) }); // nur Namen, keine Werte
                 const running = (await listPreviews()).filter((p) => p.repo === repo);
                 message = running.length
-                  ? `Gespeichert. Neustart mit den neuen Werten (1–2 Minuten): ${running.map((p) => p.issue === 0 ? "main" : `Vorschau zu #${p.issue}`).join(", ")}.`
+                  ? `Gespeichert. Neustart mit den neuen Werten (1–2 Minuten): ${running.map((p) => p.issue === PROD ? "main (Produktiv)" : p.issue === 0 ? stagingOf(repo) ?? "main" : `Vorschau zu #${p.issue}`).join(", ")}.`
                   : "Gespeichert. Gerade läuft keine Vorschau; die Werte gelten beim nächsten Start.";
                 dash.dirty = true; wake(); dashKick?.();
               }
@@ -2315,13 +2346,15 @@ function startDashboard(cfg: Config) {
           if (!dash.repos.has(repo)) return new Response("unbekanntes Repo", { status: 400 });
           if (url.pathname === "/preview/start") {
             if (cfg.preview?.main !== "on-demand") return back("Vorschau bei Bedarf ist nicht eingeschaltet (preview.main = on-demand).");
-            if (dash.repos.get(repo)?.previewIssue) return back("Für dieses Repo läuft schon eine Vorschau.");
-            const issueUrl = await startMainPreview(repo);
+            const prod = form.get("prod") === "1";
+            if (prod && !stagingOf(repo)) return back("Eine eigene main-Vorschau gibt es nur mit Sammel-Branch (stagingBranch).");
+            if (prod ? dash.repos.get(repo)?.prodIssue : dash.repos.get(repo)?.previewIssue) return back("Diese Vorschau läuft schon oder startet gerade.");
+            const issueUrl = await startMainPreview(repo, prod);
             return back(`Vorschau für <b>${esc(repo)}</b> wird gebaut (1–2 Minuten): <a href="${esc(githubHref(issueUrl, isAndroid(req)))}">Issue</a>`);
           }
           const n = Number(form.get("issue"));
           const issue = JSON.parse(await gh(["issue", "view", String(n), "-R", repo, "--json", "labels,state"])) as { labels: { name: string }[]; state: string };
-          if (!Number.isInteger(n) || !issue.labels.some((l) => l.name === "preview")) return new Response("kein Vorschau-Issue", { status: 400 });
+          if (!Number.isInteger(n) || !issue.labels.some((l) => l.name === "preview" || l.name === "preview-main")) return new Response("kein Vorschau-Issue", { status: 400 });
           await gh(["issue", "close", String(n), "-R", repo, "--comment", "Über das Dashboard beendet."]);
           log("dashboard:preview-stop", { repo, issue: n });
           dash.dirty = true; wake(); dashKick?.();
