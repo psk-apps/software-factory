@@ -140,3 +140,35 @@ test("Gateway: POST-Body wird weitergegeben", async () => {
   const r = await t.gateway(req("/api/x", { method: "POST", body: "hallo", cookie: c }));
   assert.equal(r.status, 201); assert.equal(await r.text(), "5");
 });
+
+test("Mehrere Apps: Canvas wechselt zwischen freigeschalteten Vorschauen", async () => {
+  let state: ShareState = emptyState();
+  const seen: number[] = [];
+  const gateway = createGateway({
+    get: () => state, set: (s) => { state = s; },
+    port: async (sh) => 5000 + sh.issue, now: () => NOW,
+    fetch: (async (url: string) => { seen.push(Number(new URL(url).port)); return new Response("ok"); }) as any,
+  });
+  const a = createShare(state, { repo: "o/a", issue: 1, hours: 24, now: NOW }); state = a.state;
+  const b = createShare(state, { repo: "o/b", issue: 2, hours: 24, now: NOW }); state = b.state;
+  // 1. App freischalten, 2. im selben Browser hinzufügen
+  let c = cookieFrom(await gateway(req(`/s/${a.token}`)));
+  const r2 = await gateway(req("/unlock", { ...form(b.token), cookie: c }));
+  c = cookieFrom(r2);
+  await gateway(req("/", { cookie: c }));
+  assert.equal(seen.at(-1), 5002, "zuletzt eingegebene App ist aktiv");
+  const canvas = await (await gateway(req("/_share", { cookie: c }))).text();
+  assert.ok(canvas.includes("a · PR #1") && canvas.includes("b · PR #2"));
+  // wechseln
+  const idA = state.shares.find((x) => x.repo === "o/a")!.id;
+  const sw = await gateway(req("/_share/select", { method: "POST", body: new URLSearchParams({ id: idA }), cookie: c, headers: { "content-type": "application/x-www-form-urlencoded" } }));
+  c = cookieFrom(sw);
+  await gateway(req("/", { cookie: c }));
+  assert.equal(seen.at(-1), 5001);
+  // ohne Freischaltung ist das Canvas nicht erreichbar
+  assert.equal((await gateway(req("/_share"))).status, 404);
+  // eine widerrufene Freigabe fällt heraus
+  state = revokeShare(state, idA);
+  await gateway(req("/", { cookie: c }));
+  assert.equal(seen.at(-1), 5002);
+});

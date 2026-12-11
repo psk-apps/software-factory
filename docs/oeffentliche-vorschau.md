@@ -30,6 +30,12 @@ journalctl -u software-factory -n 5 --no-pager | grep share   # → share:listen
 
 Danach erscheint im Dashboard der Abschnitt **Öffentliche Freigaben** und bei jeder laufenden Vorschau der Knopf **Öffentlich teilen**.
 
+## Mehrere Apps im selben Browser
+
+Jede Freigabe hat einen eigenen Code. Öffnest du im selben Browser einen zweiten Link (oder gibst den Code ein), wird diese App aktiv, die erste bleibt freigeschaltet. Auf `/_share` (Lesezeichen setzen) siehst du alle freigeschalteten Vorschauen, wechselst per Knopf zwischen ihnen und kannst einen weiteren Code hinzufügen. Es sind bis zu 5 Apps pro Browser möglich.
+
+Alle Apps liegen unter derselben Adresse. Ihre eigenen Cookies (z. B. Login) teilen sich deshalb den Browser. Nach dem Wechsel kann ein neuer Login nötig sein.
+
 ## Hinweise
 
 - **Was öffentlich wird:** die Vorschau-App selbst, mit ihren Daten und ihrem Login. Teile nur, was du zeigen willst. Die übrigen Vorschauen und das Dashboard bleiben im VPN.

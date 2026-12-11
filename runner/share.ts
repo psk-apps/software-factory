@@ -94,8 +94,11 @@ const lockedPage = () => html(`<h1 style="font-size:20px">Gesperrt</h1><p class=
 const cookieOf = (req: Request, name: string) =>
   (req.headers.get("cookie") ?? "").split(/;\s*/).map((c) => c.split("=")).find(([k]) => k === name)?.slice(1).join("=") ?? "";
 
-const setCookie = (token: string, expiresAt: number, now: number) =>
-  `${COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.max(60, Math.floor((expiresAt - now) / 1000))}`;
+/** Im Cookie stehen alle in diesem Browser freigeschalteten Codes, der aktive zuerst (höchstens 5). */
+const MAX_CODES = 5;
+const setCookie = (tokens: string[], maxExpiry: number, now: number) =>
+  `${COOKIE}=${tokens.slice(0, MAX_CODES).join(",")}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.max(60, Math.floor((maxExpiry - now) / 1000))}`;
+const tokensOf = (req: Request) => cookieOf(req, COOKIE).split(",").map((t) => decodeURIComponent(t)).filter((t) => /^[A-Za-z0-9]{8,200}$/.test(t)).slice(0, MAX_CODES);
 
 const HOP = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length"]);
 
@@ -111,11 +114,34 @@ export function createGateway(deps: GatewayDeps) {
     log("share:failed", { failures: state.failures, locked: state.locked });
     return state.locked ? lockedPage() : loginPage(`Falscher Code (${state.failures} von ${MAX_FAILURES} Versuchen).`, 403);
   }
-  function grant(token: string, to: string): Response {
-    const share = findShare(prune(deps.get(), nowOf()), token, nowOf());
-    if (!share) return fail();
-    return new Response(null, { status: 303, headers: { location: to, "set-cookie": setCookie(token, share.expiresAt, nowOf()), "cache-control": "no-store" } });
+  /** Gültige Freigaben aus dem Cookie, in Cookie-Reihenfolge. */
+  function unlocked(req: Request, state: ShareState) {
+    const out: { token: string; share: Share }[] = [];
+    for (const token of tokensOf(req)) {
+      const share = findShare(state, token, nowOf());
+      if (share && !out.some((o) => o.share.id === share.id)) out.push({ token, share });
+    }
+    return out;
   }
+  function withCookie(list: { token: string; share: Share }[], to: string): Response {
+    const maxExp = Math.max(...list.map((o) => o.share.expiresAt));
+    return new Response(null, { status: 303, headers: { location: to, "set-cookie": setCookie(list.map((o) => o.token), maxExp, nowOf()), "cache-control": "no-store" } });
+  }
+  /** Code ist richtig: er wird die aktive App, bereits freigeschaltete bleiben im Cookie. */
+  function grant(req: Request, token: string, to: string): Response {
+    const state = prune(deps.get(), nowOf());
+    const share = findShare(state, token, nowOf());
+    if (!share) return fail();
+    const others = unlocked(req, state).filter((o) => o.share.id !== share.id);
+    return withCookie([{ token, share }, ...others], to);
+  }
+  const canvasPage = (list: { token: string; share: Share }[], error?: string) => html(
+    `<h1 style="font-size:20px">Freigegebene Vorschauen</h1>${error ? `<p class="err">${esc(error)}</p>` : ""}
+${list.map((o, i) => `<form method="post" action="/_share/select" style="margin:0"><input type="hidden" name="id" value="${esc(o.share.id)}"><button${i === 0 ? "" : ` style="background:#171a21;color:#a594ff;border:1px solid #333a48"`}>${esc(o.share.repo.split("/")[1] ?? o.share.repo)} · ${o.share.issue === 0 ? "main" : "PR #" + o.share.issue}${i === 0 ? " (aktiv)" : ""}</button></form>`).join("")}
+<p class="muted" style="margin-top:20px">Weitere App freischalten:</p>
+<form method="post" action="/unlock"><input type="password" name="code" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Code" required><button>Hinzufügen</button></form>
+<p><a href="/" style="color:#a594ff">Zur aktiven App</a></p>
+<p class="muted" style="font-size:13px">Tipp: Diese Seite (/_share) als Lesezeichen speichern. Alle Apps teilen sich im Browser die Cookies, melde dich in der anderen App nach dem Wechsel gegebenenfalls neu an.</p>`);
 
   return async function handle(req: Request): Promise<Response> {
     const url = new URL(req.url);
@@ -124,15 +150,23 @@ export function createGateway(deps: GatewayDeps) {
 
     // Zugangscode per Link: /s/<code>
     const link = url.pathname.match(/^\/s\/([A-Za-z0-9]{8,200})\/?$/);
-    if (link && req.method === "GET") return state.locked ? lockedPage() : grant(link[1], "/");
+    if (link && req.method === "GET") return state.locked ? lockedPage() : grant(req, link[1], "/");
     // Zugangscode aus dem Formular
     if (url.pathname === "/unlock" && req.method === "POST") {
       if (state.locked) return lockedPage();
       const code = String((await req.formData().catch(() => null))?.get("code") ?? "").trim();
-      return code ? grant(code, "/") : loginPage("Bitte den Code eingeben.", 400);
+      return code ? grant(req, code, "/") : loginPage("Bitte den Code eingeben.", 400);
     }
 
-    const share = findShare(state, decodeURIComponent(cookieOf(req, COOKIE)), nowOf());
+    const list = unlocked(req, state);
+    // Übersicht (Canvas): zwischen freigeschalteten Vorschauen wechseln, weitere Codes hinzufügen
+    if (list.length && url.pathname === "/_share" && req.method === "GET") return canvasPage(list);
+    if (list.length && url.pathname === "/_share/select" && req.method === "POST") {
+      const id = String((await req.formData().catch(() => null))?.get("id") ?? "");
+      const pick = list.find((o) => o.share.id === id);
+      return pick ? withCookie([pick, ...list.filter((o) => o !== pick)], "/") : canvasPage(list, "Diese Freigabe ist nicht mehr gültig.");
+    }
+    const share = list[0]?.share;
     if (!share) {
       if (state.locked) return lockedPage();
       // Ohne Code nur die Eingabe zeigen. Das zählt nicht als Fehlversuch (Scanner treffen sonst die Sperre).
