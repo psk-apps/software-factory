@@ -675,6 +675,17 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   log("job:started", { repo, issue: issue.number, phase, mode, container: name, ...(target ? { target } : {}) });
 }
 
+/** Stellt einen Factory-PR auf den Sammel-Branch um, falls er gegen einen anderen Branch angelegt wurde. */
+async function retargetPr(repo: string, pr: string | number) {
+  const name = stagingOf(repo);
+  if (!name) return;
+  const base = (await gh(["pr", "view", String(pr), "-R", repo, "--json", "baseRefName", "--jq", ".baseRefName"])).trim();
+  if (base && base !== name) {
+    await gh(["pr", "edit", String(pr), "-R", repo, "--base", name]);
+    log("pr:retargeted", { repo, pr: String(pr), from: base, to: name });
+  }
+}
+
 /** Nach einem Bau-Lauf: Sind die Pflicht-Checks auf genau dem gepushten Stand grün und ist die Spec unverändert? */
 async function checkBuild(repo: string, issue: number, dir: string, prUrl?: string): Promise<string | null> {
   const verify = readJobJson(join(dir, "verify.json"));
@@ -686,6 +697,8 @@ async function checkBuild(repo: string, issue: number, dir: string, prUrl?: stri
   if (!head) return `Der Branch \`factory/${issue}\` wurde nicht gepusht.`;
   if (verify.sha !== head) return `Die Checks liefen auf \`${String(verify.sha).slice(0, 7)}\`, gepusht ist aber \`${head.slice(0, 7)}\`. Nach dem letzten Commit muss \`factory-verify\` erneut laufen.`;
   if (prUrl) {
+    // Mit Sammel-Branch muss der PR dorthin gehen. Hat der Agent `main` erwischt, korrigiert die Factory das, bevor sie die Änderungen prüft.
+    await retargetPr(repo, prUrl).catch((e) => log("pr:retarget-error", { repo, error: String(e).slice(0, 200) }));
     try {
       const files = (await gh(["pr", "diff", prUrl, "--name-only"])).split("\n");
       const spec = files.find((f) => /^features\/[^/]+\/spec\.md$/.test(f.trim()));
@@ -1528,6 +1541,11 @@ async function ensureStaging(cfg: Config, repo: string): Promise<string | undefi
     }
   }
   stagingBranches.set(repo, name);
+  // Offene Factory-PRs gegen einen anderen Branch (z. B. main) auf den Sammel-Branch umstellen
+  await (async () => {
+    const prs = JSON.parse(await gh(["pr", "list", "-R", repo, "--state", "open", "--json", "number,baseRefName,headRefName", "--limit", "50"])) as { number: number; baseRefName: string; headRefName: string }[];
+    for (const pr of prs) if (/^factory\//.test(pr.headRefName) && pr.baseRefName !== name) await retargetPr(repo, pr.number);
+  })().catch((e) => log("pr:retarget-error", { repo, error: String(e).slice(0, 200) }));
   await ensureReleasePr(repo, def, name).catch((e) => log("release:error", { repo, error: String(e) }));
   return name;
 }
