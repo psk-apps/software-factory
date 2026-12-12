@@ -87,6 +87,13 @@ Auf `http://<host>:4000/` (gleicher Login wie die Vorschauen) zeigt die Factory 
 
 Optional meldet GitHub neue Issues und Kommentare sofort an die Factory statt erst bei der nächsten Abfrage. Sie bestätigt mit 👀 und startet den Agenten. Ohne Portfreigabe über Tailscale Funnel: **[docs/webhook.md](docs/webhook.md)**
 
+## Schneller arbeiten
+
+- **Label `klein`** am Issue: kleine Aufträge ohne Rückfragen und ohne Freigabe des Spec-Entwurfs. Die Factory trifft Annahmen, hält sie in der Spec fest und baut direkt. Spart die Wartezeit auf dich.
+- **Konflikt gelöst = kein zweites Mal abnehmen:** Muss die Factory nur einen Merge-Konflikt lösen (der PR war schon abgenommen), geht das Issue nach grünen Checks direkt zurück ins Review.
+- **Neue Issues und Antworten warten nicht mehr auf Vorschauen, Dashboard und Aufräumen:** Das läuft im Hintergrund (`background:slow` im Log, wenn etwas länger als eine Minute braucht). Dauert ein Durchlauf über 30 Sekunden, steht `tick:slow` im Log.
+- **Abfrage alle 20 Sekunden** (`pollSeconds`, vorher 60). Am schnellsten mit dem [Webhook](docs/webhook.md): dann startet der Agent 1–2 Sekunden nach dem Issue.
+
 ## Neue Apps vom Handy (Organisations-Modus)
 
 Optional: Mit einer GitHub-Organisation legt die Factory neue Apps selbst an. Issue „Neue App: …" mit Label `new-app` im Steuer-Repo → Repo aus dem Template, Einrichtung (Stack, Grundgerüst, `setup.json`) durch einen Agenten, danach `/write-spec` und `/to-factory` direkt im neuen Repo. Repos mit dem Topic `factory-app` werden automatisch angebunden. Anleitung: **[docs/org-modus.md](docs/org-modus.md)**

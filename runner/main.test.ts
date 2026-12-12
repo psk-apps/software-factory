@@ -930,3 +930,10 @@ test("Kommentar während Bau/Abnahme (vor dem Review-Kommentar) wird nachgeholt"
   const fremd = issue([at("fremd", "mach X", "2026-12-11T11:00:00Z")]);
   assert.equal(missedComments(cfg(), fremd, "2026-12-11T10:00:00Z").length, 0);
 });
+
+import { FAST_LABEL, FAST_SPEC_TEXT } from "./main.ts";
+test("Schnellweg: Label, keine Rückfragen, spec-ready", () => {
+  assert.equal(FAST_LABEL, "klein");
+  assert.match(FAST_SPEC_TEXT, /keine Rückfragen/);
+  assert.match(FAST_SPEC_TEXT, /spec-ready/);
+});

@@ -44,6 +44,8 @@ Niemand liest deinen Chat. Du sprichst mit dem Menschen nur über `factory-repor
   - Nur **WAS**, nie **WIE**: keine Technik-Entscheidungen, keine Dateinamen, kein Code.
 - `factory-report draft "<Kurzfassung in 3–6 Stichpunkten: Kern, wichtigste Entscheidungen, Anzahl AK, bewusst nicht enthalten>" --body-file /work/spec-draft.md` und beenden.
 
+**Schnellweg (Label `klein`, steht im Auftrag):** keine Rückfragen, kein Entwurf. Annahmen als Product Decisions festhalten, Spec direkt nach den Schritten unten anlegen und `spec-ready` melden.
+
 **Entwurf wurde freigegeben** (der Auftrag sagt es, oder die letzte Antwort ist nur „passt“, „ok“, „👍“ …):
 1. Nimm den zuletzt geposteten Entwurf (liegt auch unter `/work/spec-draft.md`), unverändert bis auf kleine Korrekturen, die der Mensch ausdrücklich verlangt hat.
 2. `git fetch origin && git checkout -B main origin/main`

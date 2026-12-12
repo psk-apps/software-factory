@@ -87,6 +87,9 @@ const STATUS: Record<string, { name: string; color: string; description: string 
 };
 const STEPS: Record<string, string> = { architecture: "Architektur", implementing: "Umsetzung", verifying: "Tests", setup: "Einrichtung" };
 /** Labels, die jedes angebundene Repo braucht (wie scripts/add-repo.sh) */
+/** Label für kleine Aufträge: Die Factory stellt keine Rückfragen und legt die Spec ohne Entwurfs-Freigabe an. */
+export const FAST_LABEL = "klein";
+export const FAST_SPEC_TEXT = `Schnellweg (Label \`${FAST_LABEL}\`): Das ist ein kleiner Auftrag. Stelle keine Rückfragen und poste keinen Entwurf zur Freigabe. Triff sinnvolle Annahmen, halte sie als Product Decisions in der Spec fest, lege die Spec direkt an (nur spec.md und features/INDEX.md, Push auf \`$FACTORY_DEFAULT_BRANCH\`) und melde spec-ready. Nur wenn der Auftrag ohne Antwort gar nicht umsetzbar ist, stelle genau eine Rückfrage.`;
 const REPO_LABELS: [string, string, string][] = [
   ["factory", "5319E7", "Die Software Factory soll dieses Issue bearbeiten"],
   ["factory:new", "D4C5F9", "Factory: Neu, noch nicht geprüft"],
@@ -100,6 +103,7 @@ const REPO_LABELS: [string, string, string][] = [
   ["factory:review", "E99695", "Factory: PR bereit, du bist dran"],
   ["factory:done", "0E8A16", "Factory: gemergt"],
   ["factory:failed", "D93F0B", "Factory: technisch hängen geblieben"],
+  [FAST_LABEL, "C5DEF5", "Factory: Schnellweg für kleine Änderungen (keine Rückfragen, keine Spec-Freigabe)"],
   ["preview", "0E8A16", "Factory: Vorschau von main starten, solange dieses Issue offen ist"],
   ["preview-main", "0E8A16", "Factory: Vorschau von main (Produktiv) starten, solange dieses Issue offen ist"],
 ];
@@ -122,7 +126,7 @@ function log(event: string, data: Record<string, unknown> = {}) {
 export function loadConfig(path = CONFIG_PATH): Config {
   const c = JSON.parse(readFileSync(path, "utf8"));
   return {
-    label: "factory", maxParallel: 2, model: "opus", workflow: "starter-kit", pollSeconds: 60,
+    label: "factory", maxParallel: 2, model: "opus", workflow: "starter-kit", pollSeconds: 20,
     jobTimeoutMinutes: 90, image: "software-factory-job:latest", dataDir: "/var/lib/software-factory",
     containerMemory: "3g", maxReworks: 2, ...c,
   };
@@ -786,6 +790,17 @@ async function finish(cfg: Config, c: Container, reason?: string) {
       await gh(["issue", "close", String(c.issue), "-R", c.repo, "--reason", "completed"]).catch((e) => log("hub:close-error", { error: String(e) }));
       rmSync(jobDir(cfg, c.repo, c.issue), { recursive: true, force: true });
       log("hub:ready", { issue: c.issue, target: c.target });
+    }
+    // Nur ein Konflikt wurde gelöst (der PR war schon abgenommen): keine zweite Abnahme, gleich zurück ins Review
+    if (c.phase === "build" && c.mode === "conflict" && status.status === "accepting") {
+      try {
+        const issue = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "number,title,body,url,labels,comments"]));
+        await setStage(c.repo, issue, "review");
+        await syncBoard(cfg, issue.url, "review");
+        await comment(c.repo, c.issue, "review:conflict",
+          `### 👀 Konflikt gelöst, bereit zum Review${status.pr ? `: ${status.pr}` : ""}\n\nDer Branch wurde mit dem Sammel-Branch zusammengeführt, die Pflicht-Checks sind grün. Eine neue Abnahme ist nicht nötig: Es wurden nur Konflikte gelöst.`);
+        log("review:conflict-resolved", { repo: c.repo, issue: c.issue });
+      } catch (e) { log("review:conflict-error", { repo: c.repo, issue: c.issue, error: String(e) }); }
     }
   } else if (resumeAt) {
     pauseUntil(cfg, resumeAt);
@@ -2063,18 +2078,34 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       // Spec-Interview: ausdrücklich sagen, ob der Entwurf freigegeben wurde
       const humans = humanCommentsSinceFactory(cfg, issue);
       const approvedDraft = phase === "spec" && marker?.status === "question" && humans.length > 0 && isApproval(answerText(humans[humans.length - 1]));
+      const fast = phase === "spec" && issue.labels.some((l) => l.name === FAST_LABEL);
       await launch(cfg, repo, issue, phase, mode, prUrl,
-        approvedDraft ? "Der Mensch hat den letzten Spec-Entwurf freigegeben. Lege die Spec genau so an, pushe sie auf den Standard-Branch (`$FACTORY_DEFAULT_BRANCH`) und melde spec-ready." : undefined);
+        approvedDraft ? "Der Mensch hat den letzten Spec-Entwurf freigegeben. Lege die Spec genau so an, pushe sie auf den Standard-Branch (`$FACTORY_DEFAULT_BRANCH`) und melde spec-ready." : fast ? FAST_SPEC_TEXT : undefined);
     }
     slots.free--;
   }
 
-  await syncPreviews(cfg, repo, issues).catch((e) => log("preview:error", { repo, error: String(e) }));
+  // Vorschauen können lange dauern (git, Docker): im Hintergrund, damit neue Issues und Antworten nicht darauf warten
+  background(`preview:${repo}`, () => syncPreviews(cfg, repo, issues).catch((e) => log("preview:error", { repo, error: String(e) })));
+}
+
+/** Startet eine langsame Aufgabe im Hintergrund, höchstens eine pro Schlüssel gleichzeitig. */
+const backgroundRunning = new Set<string>();
+function background(key: string, fn: () => Promise<unknown>) {
+  if (backgroundRunning.has(key)) return;
+  backgroundRunning.add(key);
+  const t0 = Date.now();
+  void fn().catch((e) => log("background:error", { key, error: String(e) })).finally(() => {
+    backgroundRunning.delete(key);
+    const ms = Date.now() - t0;
+    if (ms > 60_000) log("background:slow", { key, seconds: Math.round(ms / 1000) });
+  });
 }
 
 let limitLogged = false;
 
 async function tick(cfg: Config) {
+  const tickStart = Date.now();
   let containers = await listContainers();
 
   // 1. Beendete Container auswerten, zu lange laufende stoppen und als Fehlschlag erfassen
@@ -2122,11 +2153,16 @@ async function tick(cfg: Config) {
     }
   }
 
-  await cleanupOrphanPreviews(cfg, allRepos).catch((e) => log("preview:error", { error: String(e) }));
-  if (caddyDirty) { caddyDirty = false; await writeCaddy(cfg, await listPreviews()).catch((e) => log("preview:error", { error: String(e) })); }
-  await refreshDashboard(cfg, allRepos).catch((e) => log("dashboard:error", { error: String(e) }));
-
-  await maybeImprove(cfg, slots.free).catch((e) => log("improve:error", { error: String(e) }));
+  // Aufräumen, Caddy, Dashboard und Verbesserungs-Lauf im Hintergrund: der nächste Durchlauf (neue Issues, Antworten) wartet nicht darauf
+  const freeSlots = slots.free;
+  background("housekeeping", async () => {
+    await cleanupOrphanPreviews(cfg, allRepos).catch((e) => log("preview:error", { error: String(e) }));
+    if (caddyDirty) { caddyDirty = false; await writeCaddy(cfg, await listPreviews()).catch((e) => log("preview:error", { error: String(e) })); }
+    await refreshDashboard(cfg, allRepos).catch((e) => log("dashboard:error", { error: String(e) }));
+    await maybeImprove(cfg, freeSlots).catch((e) => log("improve:error", { error: String(e) }));
+  });
+  const ms = Date.now() - tickStart;
+  if (ms > 30_000) log("tick:slow", { seconds: Math.round(ms / 1000) });
 }
 
 // ---------- Dashboard ----------
@@ -2606,7 +2642,7 @@ async function main() {
     } catch (e) {
       log("tick:error", { error: String(e) });
     }
-    if (once) break;
+    if (once) { while (backgroundRunning.size) await Bun.sleep(500); break; }
     await sleepOrWake(cfg.pollSeconds * 1000);
   }
 }
