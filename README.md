@@ -63,7 +63,7 @@ Mit `share` in der Config lässt sich eine laufende Vorschau im Dashboard „öf
 
 ## Updates der Factory
 
-Nach jedem Merge auf `main` dieses Repos aktualisiert sich die Factory selbst: Ein systemd-Timer (`factory-update.timer`) schaut alle 2 Minuten nach, nach einem Push über den Webhook sofort. Gibt es eine neue Version, läuft `factory-rollout` (pull, Job-Image bauen, Runner neu starten), aber erst, wenn gerade kein Agent arbeitet (spätestens nach 3 Stunden). Die aktuelle Version steht unten im Dashboard. Abschalten: `"autoUpdate": false` in der Config. Von Hand geht weiterhin `factory-rollout`; Verlauf: `journalctl -u factory-update`.
+Nach jedem Merge auf `main` dieses Repos aktualisiert sich die Factory selbst: Ein systemd-Timer (`factory-update.timer`) schaut alle 2 Minuten nach, nach einem Push über den Webhook sofort. Gibt es eine neue Version, läuft `factory-rollout` (pull, Job-Image bauen, Runner neu starten), aber erst, wenn gerade kein Agent arbeitet (spätestens nach 3 Stunden). Die aktuelle Version steht unten im Dashboard. Abschalten: `"autoUpdate": false` in der Config. Läuft auf derselben VM die Software Factory WebUI (Dienst `software-factory-webui-update`), stößt derselbe Webhook auch deren Update an. Von Hand geht weiterhin `factory-rollout`; Verlauf: `journalctl -u factory-update`.
 
 ## Dashboard
 

@@ -2517,13 +2517,20 @@ function startDashboard(cfg: Config) {
 const FACTORY_DIR = resolve(dirname(decodeURIComponent(new URL(import.meta.url).pathname)), "..");
 const UPDATE_TIMER = "/etc/systemd/system/factory-update.timer";
 let updateTimer: ReturnType<typeof setTimeout> | null = null;
+// Die Software Factory WebUI läuft auf derselben VM und hat einen eigenen Update-Dienst. Der Webhook der Organisation
+// meldet jeden Push, also stößt er auch deren Prüfung an (die holt nur etwas, wenn es neue Commits gibt).
+const WEBUI_UPDATE_UNIT = "/etc/systemd/system/software-factory-webui-update.service";
 function requestUpdate(cfg: Config) {
-  if (cfg.autoUpdate === false || !existsSync(UPDATE_TIMER)) return;
+  const factory = cfg.autoUpdate !== false && existsSync(UPDATE_TIMER);
+  const webui = existsSync(WEBUI_UPDATE_UNIT);
+  if (!factory && !webui) return;
   if (updateTimer) clearTimeout(updateTimer);
   // Kurz warten: Bei einem Merge kommen mehrere Ereignisse, und GitHub braucht einen Moment für den neuen Stand
   updateTimer = setTimeout(() => {
     updateTimer = null;
-    run(["systemctl", "start", "--no-block", "factory-update.service"]).catch((e) => log("update:error", { error: String(e) }));
+    const start = (unit: string) => run(["systemctl", "start", "--no-block", unit]).catch((e) => log("update:error", { unit, error: String(e) }));
+    if (factory) start("factory-update.service");
+    if (webui) start("software-factory-webui-update.service");
   }, 15_000);
 }
 async function ensureAutoUpdate(cfg: Config) {
