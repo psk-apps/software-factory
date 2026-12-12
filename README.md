@@ -179,6 +179,10 @@ MIT
 
 Solange Claude an einem Issue arbeitet, pflegt die Factory einen einzelnen Kommentar „⚙️ Arbeitsstand“: der Plan des Agenten (erledigt, aktuell, offen) und seine letzten Schritte (liest Datei, ändert Datei, führt Befehl aus, eigene Anmerkungen). Er wird alle 30 Sekunden bearbeitet, das löst keine Benachrichtigung aus. Nach dem Lauf bleibt ein eingeklapptes Protokoll. Tokens und Passwörter in Befehlen werden unkenntlich gemacht. Es ist keine Einstellung nötig.
 
+## WebUI (Chat-Oberfläche)
+
+Im Ordner [`webui/`](webui/README.md): Software Factory WebUI, eine Chat-Oberfläche mit Live-Streaming für dieselben Repos, ohne GitHub-Issues. Läuft als eigener Dienst auf derselben VM neben der Factory. Installation: `sudo bash webui/deploy/install.sh`.
+
 ## Test-Branch und Sammel-PR
 
 Mit `stagingBranch` in der Config gehen Feature-PRs in einen Branch `test`; ein Sammel-PR `test → main` rollt aus, wenn du ihn mergst. Siehe [docs/test-branch.md](docs/test-branch.md).

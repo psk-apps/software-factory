@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Meldet das Ergebnis eines Laufs an die Factory (steht danach in /work/status.json). Einmal pro Lauf, ganz am Ende.
+#   sfw-report done       "<Zusammenfassung>"                         (Chat: fertig, Änderungen siehe Verlauf)
+#   sfw-report question   "<Zusammenfassung>" --question "<Frage mit 2–3 Optionen und Empfehlung>"
+#   sfw-report draft      "<Kurzfassung>" --body-file <spec.md>       (Spec-Entwurf zur Freigabe)
+#   sfw-report spec-ready "<Kurzfassung>" --spec features/<ordner>/spec.md
+#   sfw-report built      "<Zusammenfassung>" --pr <url> [--body-file <datei>]
+#   sfw-report accepted   "<Zusammenfassung>" [--pr <url>] --body-file <bericht>
+#   sfw-report rework     "<Zusammenfassung>" --body-file <befunde>
+#   sfw-report unresolved "<Zusammenfassung>" --body-file <bericht>   (nur letzte Runde)
+#   sfw-report failed     "<Grund>"
+set -euo pipefail
+STATUS="${1:-}"; SUMMARY="${2:-}"; shift 2 || true
+Q=""; PR=""; BODY=""; SPEC=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --question) Q="$2"; shift 2 ;; --pr) PR="$2"; shift 2 ;; --body-file) BODY="$2"; shift 2 ;; --spec) SPEC="$2"; shift 2 ;;
+    *) echo "Unbekannte Option: $1" >&2; exit 2 ;;
+  esac
+done
+case "$STATUS" in done|question|draft|spec-ready|built|accepted|rework|unresolved|failed) ;; *) echo "Unbekannter Stand '$STATUS'" >&2; exit 2 ;; esac
+BODYTEXT=""; [ -n "$BODY" ] && [ -f "$BODY" ] && BODYTEXT=$(head -c 60000 "$BODY")
+jq -n --arg s "$STATUS" --arg m "$SUMMARY" --arg q "$Q" --arg p "$PR" --arg b "$BODYTEXT" --arg sp "$SPEC" \
+  '{status:$s, summary:$m, question:$q, pr:$p, body:$b, spec:$sp}' > /work/status.json.tmp
+mv /work/status.json.tmp /work/status.json
+echo "Gemeldet: $STATUS"
