@@ -107,6 +107,8 @@ Ein Feature-Issue ohne `Spec:`-Zeile. Folge dem Skill `spec-interview`. Kurz:
 4. Alles klar → Entwurf: `factory-report draft "<Kurzfassung>" --body-file /work/spec-draft.md` und beenden.
 5. Entwurf freigegeben → `spec.md` und `features/INDEX.md` committen, **nur diese** direkt auf den Standard-Branch (`$FACTORY_DEFAULT_BRANCH`) pushen, dann `factory-report spec-ready "..." --spec features/<ordner>/spec.md`.
 
+**Schnellweg:** Nennt der Auftrag das Label `klein`, entfallen Rückfragen und Entwurf: Annahmen als Product Decisions in die Spec schreiben, direkt Schritt 5 ausführen und `spec-ready` melden. Nur wenn der Auftrag sonst gar nicht umsetzbar ist: genau eine Rückfrage.
+
 Kein Code, keine Technik-Entscheidungen, keine anderen Dateien. Danach prüft die Factory die Spec in einem eigenen Lauf.
 
 ## Phase „Planung"
